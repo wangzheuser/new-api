@@ -273,6 +273,12 @@ func logCanceledUserModelRateLimit(c *gin.Context, group string, ruleId int) {
 
 // ModelRequestRateLimit resolves the global, group, then user-group count hierarchy for each request.
 func ModelRequestRateLimit() gin.HandlerFunc {
+	return userConcurrencyGate(modelRequestFrequencyLimit())
+}
+func TaskPluginModelRequestRateLimit() gin.HandlerFunc {
+	return userConcurrencyGate(TaskPluginEndpointOnly(modelRequestFrequencyLimit()))
+}
+func modelRequestFrequencyLimit() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		requestStart := time.Now()
 		if !setting.ModelRequestRateLimitEnabled {

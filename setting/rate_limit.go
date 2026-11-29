@@ -28,6 +28,45 @@ const maxRateLimitDurationSeconds = 24 * 60 * 60
 // window of at most 24 hours.
 const maxModelRequestRateLimitCount int64 = math.MaxInt64 / maxRateLimitDurationSeconds
 
+var groupConcurrencyLimits = map[string]int{}
+
+func UserConcurrencyLimit(group string, override int) int {
+	if override > 0 {
+		return override
+	}
+	ModelRequestRateLimitMutex.RLock()
+	defer ModelRequestRateLimitMutex.RUnlock()
+	if n := groupConcurrencyLimits[group]; n > 0 {
+		return n
+	}
+	return 2
+}
+func ParseGroupConcurrencyLimits(raw string) (map[string]int, error) {
+	var limits map[string]int
+	if err := common.UnmarshalJsonStr(raw, &limits); err != nil {
+		return nil, err
+	}
+	if limits == nil {
+		return nil, fmt.Errorf("expected a group-to-limit object")
+	}
+	for group, n := range limits {
+		if strings.TrimSpace(group) == "" || n < 1 || n > 2147483647 {
+			return nil, fmt.Errorf("invalid group concurrency limit")
+		}
+	}
+	return limits, nil
+}
+func UpdateGroupConcurrencyLimits(raw string) error {
+	limits, err := ParseGroupConcurrencyLimits(raw)
+	if err != nil {
+		return err
+	}
+	ModelRequestRateLimitMutex.Lock()
+	groupConcurrencyLimits = limits
+	ModelRequestRateLimitMutex.Unlock()
+	return nil
+}
+
 var ModelRequestRateLimitEnabled = false
 var ModelRequestRateLimitDurationMinutes = 1
 var ModelRequestRateLimitCount = 0

@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Concurrent requests (0 inherits group limit)": "同時リクエスト数（0 はグループ設定を継承）",
+    "Concurrent requests per user by group (default 2)": "グループ別のユーザー同時リクエスト上限（既定値 2）",
+    "Current limit": "現在の上限",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

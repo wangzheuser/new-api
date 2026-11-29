@@ -38,6 +38,7 @@ export default function RequestRateLimit(props) {
     ModelRequestRateLimitCount: -1,
     ModelRequestRateLimitSuccessCount: 1000,
     ModelRequestRateLimitDurationMinutes: 1,
+    GroupConcurrencyLimits: '{}',
     ModelRequestRateLimitGroup: '',
   });
   const refForm = useRef();
@@ -179,6 +180,14 @@ export default function RequestRateLimit(props) {
             </Row>
             <Row>
               <Col xs={24} sm={16}>
+                <Form.TextArea
+                  field='GroupConcurrencyLimits'
+                  label={t('Concurrent requests per user by group (default 2)')}
+                  placeholder='{"vip": 8}'
+                  onChange={(value) =>
+                    setInputs({ ...inputs, GroupConcurrencyLimits: value })
+                  }
+                />
                 <Form.TextArea
                   label={t('分组速率限制')}
                   placeholder={t(

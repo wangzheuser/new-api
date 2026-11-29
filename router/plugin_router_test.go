@@ -725,6 +725,9 @@ func TestProductionPluginRoutePipelineRequiresTokenAuth(t *testing.T) {
 }
 
 func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
+	previousRedisEnabled := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = previousRedisEnabled })
 	previousDB := model.DB
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)

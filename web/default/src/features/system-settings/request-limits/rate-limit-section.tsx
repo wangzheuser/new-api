@@ -72,6 +72,7 @@ const createRateLimitSchema = (t: (key: string) => string) =>
     ModelRequestRateLimitDurationMinutes: z.number().min(0),
     ModelRequestRateLimitCount: z.number().min(0).max(100000000),
     ModelRequestRateLimitSuccessCount: z.number().min(1).max(100000000),
+    GroupConcurrencyLimits: z.string(),
     ModelRequestRateLimitGroup: z
       .string()
       .optional()
@@ -240,6 +241,21 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             />
           </div>
 
+          <FormField
+            control={form.control}
+            name='GroupConcurrencyLimits'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>
+                  {t('Concurrent requests per user by group (default 2)')}
+                </FormLabel>
+                <FormControl>
+                  <Textarea {...field} placeholder='{"vip": 8}' rows={3} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
           <FormField
             control={form.control}
             name='ModelRequestRateLimitGroup'

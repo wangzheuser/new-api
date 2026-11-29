@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -280,4 +282,77 @@ func TestRedisUserModelRateLimitReturnsConfiguredResponse(t *testing.T) {
 	router.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/408/vip", nil))
 	assert.Equal(t, http.StatusTeapot, second.Code)
 	assert.Contains(t, second.Body.String(), "redis rejection (request id: request-408)")
+}
+
+func TestUserConcurrencyAcrossKeys(t *testing.T) {
+	setupModelRateLimitTest(t, "{}")
+	setting.ModelRequestRateLimitEnabled = false
+	require.NoError(t, setting.UpdateGroupConcurrencyLimits(`{"premium":3}`))
+	t.Cleanup(func() { require.NoError(t, setting.UpdateGroupConcurrencyLimits("{}")) })
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			if backend == "redis" {
+				addr := os.Getenv("CONCURRENCY_TEST_REDIS")
+				if addr == "" {
+					addr = miniredis.RunT(t).Addr()
+				}
+				client := redis.NewClient(&redis.Options{Addr: addr})
+				common.RDB = client
+				common.RedisEnabled = true
+				t.Cleanup(func() { common.RedisEnabled = false; require.NoError(t, client.Close()) })
+			}
+			entered := make(chan struct{}, 4)
+			done := make(chan struct{})
+			closed := false
+			defer func() {
+				if !closed {
+					close(done)
+				}
+			}()
+			router := gin.New()
+			router.GET("/", func(c *gin.Context) {
+				id, _ := strconv.Atoi(c.Query("id"))
+				c.Set("id", id)
+				common.SetContextKey(c, constant.ContextKeyUserGroup, c.Query("group"))
+				override, _ := strconv.Atoi(c.Query("limit"))
+				common.SetContextKey(c, constant.ContextKeyUserConcurrencyLimit, override)
+				c.Next()
+			}, ModelRequestRateLimit(), func(c *gin.Context) {
+				if c.Query("hold") == "1" {
+					entered <- struct{}{}
+					<-done
+				}
+				c.Status(200)
+			})
+			request := func(query string) int {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest("GET", "/?"+query, nil))
+				return w.Code
+			}
+			results := make(chan int, 2)
+			for i := range 2 {
+				go func() { results <- request(fmt.Sprintf("id=121&hold=1&key=%d", i)) }()
+				select {
+				case <-entered:
+				case status := <-results:
+					t.Fatalf("premature response %d", status)
+				case <-time.After(5 * time.Second):
+					t.Fatal("request did not enter")
+				}
+			}
+			assert.Equal(t, 429, request("id=121&key=3"))
+			assert.Equal(t, 200, request("id=122"))
+			assert.Equal(t, 200, request("id=121&group=premium"))
+			assert.Equal(t, 429, request("id=121&group=premium&limit=1"))
+			if backend == "redis" && os.Getenv("CONCURRENCY_TEST_REDIS") != "" {
+				time.Sleep(leaseDuration + time.Second)
+				assert.Equal(t, 429, request("id=121"))
+			}
+			close(done)
+			closed = true
+			require.Equal(t, 200, <-results)
+			require.Equal(t, 200, <-results)
+			assert.Equal(t, 200, request("id=121&limit=1"))
+		})
+	}
 }

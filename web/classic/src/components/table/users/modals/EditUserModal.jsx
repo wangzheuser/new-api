@@ -323,6 +323,18 @@ const EditUserModal = (props) => {
                       />
                     </Col>
 
+                    {userId && (
+                      <Col span={24}>
+                        <Form.InputNumber
+                          field='concurrency_limit'
+                          min={0}
+                          max={2147483647}
+                          precision={0}
+                          label={t('Concurrent requests (0 inherits group limit)')}
+                          extraText={t('Current limit') + ': ' + (inputs.effective_concurrency_limit ?? '')}
+                        />
+                      </Col>
+                    )}
                     <Col span={24}>
                       <Form.Input
                         field='remark'

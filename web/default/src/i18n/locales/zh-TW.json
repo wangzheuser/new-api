@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Concurrent requests (0 inherits group limit)": "並行請求上限（0 表示繼承群組）",
+    "Concurrent requests per user by group (default 2)": "群組內每位使用者的並行上限（預設 2）",
+    "Current limit": "目前生效上限",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

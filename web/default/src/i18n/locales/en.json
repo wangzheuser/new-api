@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Concurrent requests (0 inherits group limit)": "Concurrent requests (0 inherits group limit)",
+    "Concurrent requests per user by group (default 2)": "Concurrent requests per user by group (default 2)",
+    "Current limit": "Current limit",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

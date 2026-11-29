@@ -29,6 +29,7 @@ const defaultSecuritySettings: SecuritySettings = {
   ModelRequestRateLimitCount: 0,
   ModelRequestRateLimitSuccessCount: 1000,
   ModelRequestRateLimitDurationMinutes: 1,
+  GroupConcurrencyLimits: '{}',
   ModelRequestRateLimitGroup: '',
   CheckSensitiveEnabled: false,
   CheckSensitiveOnPromptEnabled: false,

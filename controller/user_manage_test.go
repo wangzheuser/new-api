@@ -641,3 +641,37 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminUserConcurrencyOverride(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	user := model.User{Username: "limit-edit", Password: "fixture", Group: "default", Role: common.RoleCommonUser}
+	require.NoError(t, db.Create(&user).Error)
+	server := miniredis.RunT(t)
+	oldClient := common.RDB
+	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+	common.RedisEnabled = true
+	t.Cleanup(func() { common.RedisEnabled = false; require.NoError(t, common.RDB.Close()); common.RDB = oldClient })
+	_, err := model.GetUserCache(user.Id)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		field   string
+		want    int
+		success bool
+	}{{`,"concurrency_limit":5`, 5, true}, {"", 5, true}, {`,"concurrency_limit":-1`, 5, false}, {`,"concurrency_limit":0`, 0, true}} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("role", common.RoleAdminUser)
+		c.Set("id", 9999)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/user/", strings.NewReader(fmt.Sprintf(`{"id":%d,"username":"limit-edit","group":"default"%s}`, user.Id, tc.field)))
+		UpdateUser(c)
+		var result struct{ Success bool }
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+		require.Equal(t, tc.success, result.Success, w.Body.String())
+		cached, err := model.GetUserCache(user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, cached.ConcurrencyLimit)
+		var saved model.User
+		require.NoError(t, db.First(&saved, user.Id).Error)
+		assert.Equal(t, tc.want, saved.ConcurrencyLimit)
+	}
+}

@@ -159,6 +159,7 @@ func InitOptionMap() {
 	common.OptionMap["ModelRequestRateLimitCount"] = strconv.Itoa(setting.ModelRequestRateLimitCount)
 	common.OptionMap["ModelRequestRateLimitDurationMinutes"] = strconv.Itoa(setting.ModelRequestRateLimitDurationMinutes)
 	common.OptionMap["ModelRequestRateLimitSuccessCount"] = strconv.Itoa(setting.ModelRequestRateLimitSuccessCount)
+	common.OptionMap["GroupConcurrencyLimits"] = "{}"
 	common.OptionMap["ModelRequestRateLimitGroup"] = setting.ModelRequestRateLimitGroup2JSONString()
 	common.OptionMap[setting.UserModelRateLimitResponseConfigOption] = setting.UserModelRateLimitResponseConfig2JSONString()
 	common.OptionMap["ModelRatio"] = ratio_setting.ModelRatio2JSONString()
@@ -256,6 +257,10 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == "GroupConcurrencyLimits" {
+		_, err := setting.ParseGroupConcurrencyLimits(value)
+		return err
+	}
 	if key == common.RelayFirstPayloadTimeoutOption {
 		_, err := common.ParseRelayFirstPayloadTimeout(value)
 		return err
@@ -705,6 +710,8 @@ func updateOptionMap(key string, value string) (err error) {
 		setting.ModelRequestRateLimitDurationMinutes, _ = strconv.Atoi(value)
 	case "ModelRequestRateLimitSuccessCount":
 		setting.ModelRequestRateLimitSuccessCount, _ = strconv.Atoi(value)
+	case "GroupConcurrencyLimits":
+		err = setting.UpdateGroupConcurrencyLimits(value)
 	case "ModelRequestRateLimitGroup":
 		err = setting.UpdateModelRequestRateLimitGroupByJSONString(value)
 	case setting.UserModelRateLimitResponseConfigOption:

@@ -315,6 +315,7 @@ const (
 
 // Rate limit related messages
 const (
+	MsgUserConcurrencyLimit  = "rate_limit.concurrency"
 	MsgRateLimitReached      = "rate_limit.reached"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
 )

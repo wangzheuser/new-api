@@ -314,7 +314,8 @@ export function UsersMutateDrawer({
                             { value: '10', label: t('Admin') },
                           ]}
                           onValueChange={(value) =>
-                            value !== null && field.onChange(Number.parseInt(value))
+                            value !== null &&
+                            field.onChange(Number.parseInt(value))
                           }
                           value={String(field.value)}
                         >
@@ -418,7 +419,10 @@ export function UsersMutateDrawer({
                             </SelectGroup>
                           </SelectContent>
                         </Select>
-                        <UserGroupChangeDescription user={groupSnapshot} selectedGroup={field.value} />
+                        <UserGroupChangeDescription
+                          user={groupSnapshot}
+                          selectedGroup={field.value}
+                        />
                         <FormMessage />
                       </FormItem>
                     )}
@@ -463,6 +467,34 @@ export function UsersMutateDrawer({
                     )}
                   />
 
+                  <FormField
+                    control={form.control}
+                    name='concurrency_limit'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Concurrent requests (0 inherits group limit)')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={0}
+                            max={2147483647}
+                            {...field}
+                            value={field.value ?? 0}
+                            onChange={(e) =>
+                              field.onChange(Number(e.target.value))
+                            }
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t('Current limit')}:{' '}
+                          {groupSnapshot?.effective_concurrency_limit}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
                   <FormField
                     control={form.control}
                     name='remark'

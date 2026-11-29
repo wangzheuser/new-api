@@ -458,6 +458,7 @@ func GetUser(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	user.EffectiveConcurrencyLimit = setting.UserConcurrencyLimit(user.Group, user.ConcurrencyLimit)
 	user.AdminPermissions = authz.Capabilities(user.Id, user.Role)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -716,8 +717,16 @@ func GetUserModels(c *gin.Context) {
 }
 
 func UpdateUser(c *gin.Context) {
-	var updatedUser model.User
-	err := common.DecodeJson(c.Request.Body, &updatedUser)
+	var input struct {
+		model.User
+		Limit *int `json:"concurrency_limit"`
+	}
+	err := common.DecodeJson(c.Request.Body, &input)
+	updatedUser := input.User
+	if input.Limit != nil && (*input.Limit < 0 || *input.Limit > 2147483647) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	if err != nil || updatedUser.Id == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -767,6 +776,11 @@ func UpdateUser(c *gin.Context) {
 		if err := updatedUser.EditWithTx(tx, updatePassword); err != nil {
 			return err
 		}
+		if input.Limit != nil {
+			if err := tx.Model(&model.User{}).Where("id = ?", updatedUser.Id).UpdateColumn("concurrency_limit", *input.Limit).Error; err != nil {
+				return err
+			}
+		}
 		touched, err := updateAdminPermissionsForUserInTx(c, tx, updatedUser.Id, originUser.Role, updatedUser.AdminPermissions)
 		authzTouched = touched
 		return err
@@ -780,6 +794,11 @@ func UpdateUser(c *gin.Context) {
 			return
 		}
 	}
+	if input.Limit != nil {
+		if err := model.PublishUserAuthCache(updatedUser.Id); err != nil {
+			common.SysError("failed to refresh concurrency limit: " + err.Error())
+		}
+	}
 	if updatedUser.AuthVersion > originUser.AuthVersion {
 		if _, err := model.RevokeAllUserSessions(updatedUser.Id, "admin_user_update"); err != nil {
 			common.ApiError(c, err)
@@ -789,10 +808,10 @@ func UpdateUser(c *gin.Context) {
 	if err := model.RefreshUserAuthStateCache(updatedUser.Id); err != nil {
 		common.SysLog(fmt.Sprintf("failed to refresh user auth cache for user %d: %s", updatedUser.Id, err.Error()))
 	}
-	recordManageAuditFor(c, updatedUser.Id, "user.update", map[string]interface{}{
-		"username": originUser.Username,
-		"id":       updatedUser.Id,
-	})
+	if input.Limit != nil {
+		auditParams["concurrency_limit"] = *input.Limit
+	}
+	recordManageAuditFor(c, updatedUser.Id, "user.update", auditParams)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

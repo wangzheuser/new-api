@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Concurrent requests (0 inherits group limit)": "Số yêu cầu đồng thời (0 để kế thừa nhóm)",
+    "Concurrent requests per user by group (default 2)": "Giới hạn yêu cầu đồng thời mỗi người dùng theo nhóm (mặc định 2)",
+    "Current limit": "Giới hạn hiện tại",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

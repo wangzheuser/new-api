@@ -36,6 +36,7 @@ const SECURITY_SECTIONS = [
             settings.ModelRequestRateLimitSuccessCount,
           ModelRequestRateLimitDurationMinutes:
             settings.ModelRequestRateLimitDurationMinutes,
+          GroupConcurrencyLimits: settings.GroupConcurrencyLimits,
           ModelRequestRateLimitGroup: settings.ModelRequestRateLimitGroup,
         }}
       />
