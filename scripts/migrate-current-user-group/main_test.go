@@ -14,7 +14,8 @@ import (
 func TestCurrentUserGroupMigration(t *testing.T) {
 	var db *gorm.DB
 	var err error
-	if os.Getenv("SQL_DSN") != "" {
+	if dsn := os.Getenv("NEW_API_MIGRATION_TEST_SQL_DSN"); dsn != "" {
+		t.Setenv("SQL_DSN", dsn)
 		db, err = openDatabase()
 	} else {
 		db, err = gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
