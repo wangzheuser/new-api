@@ -768,7 +768,7 @@ export const useChannelsData = () => {
     }
 
     const res = await API.get(`/api/channel/update_balance/${record.id}/`);
-    const { success, message, balance } = res.data;
+    const { success, message, message_key, balance } = res.data;
     if (success) {
       updateChannelProperty(record.id, (channel) => {
         channel.balance = balance;
@@ -778,7 +778,9 @@ export const useChannelsData = () => {
         t('通道 ${name} 余额更新成功！').replace('${name}', record.name),
       );
     } else {
-      showError(message);
+      showError(
+        message_key ? t(message_key, { defaultValue: message }) : message,
+      );
     }
   };
 

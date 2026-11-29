@@ -110,7 +110,11 @@ export function BalanceQueryDialog({
           queryKey: channelsQueryKeys.lists(),
         })
       } else {
-        toast.error(response.message || t('Failed to query balance'))
+        toast.error(
+          response.message_key
+            ? t(response.message_key, { defaultValue: response.message })
+            : response.message || t('Failed to query balance')
+        )
       }
     } catch (error: unknown) {
       toast.error(

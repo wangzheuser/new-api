@@ -357,6 +357,7 @@ export interface ChannelPromptTestResponse {
 export interface ChannelBalanceResponse {
   success: boolean
   message?: string
+  message_key?: string
   balance?: number
   currency?: string
 }
