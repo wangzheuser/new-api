@@ -3961,6 +3961,7 @@
     "12h缓存创建价格": "缓存创建（12小时）价格",
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "缓存创建（12小时）价格: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "缓存创建-12小时",
-    "缓存创建价格（12小时）": "缓存创建价格（12小时）"
+    "缓存创建价格（12小时）": "缓存创建价格（12小时）",
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "立即生效，后续订阅生效或失效时仍会按套餐规则调整分组。"
   }
 }

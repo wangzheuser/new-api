@@ -3847,8 +3847,6 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Prix de création du cache (12 h): {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Écriture du cache (12 heures)",
     "缓存创建价格（12小时）": "Prix de création du cache (12 heures)",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Effet immédiat. L’activation ou l’expiration d’un abonnement peut modifier ce groupe.",
-    "Requests following the user group use this group immediately.": "Les requêtes suivant le groupe utilisateur l’utilisent immédiatement.",
-    "Group on subscription expiry": "Groupe à l’expiration"
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Effet immédiat. L’activation ou l’expiration d’un abonnement peut modifier ce groupe."
   }
 }

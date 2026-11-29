@@ -3840,8 +3840,6 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "快取建立（12小時）價格: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "快取建立-12小時",
     "缓存创建价格（12小时）": "快取建立價格（12小時）",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "立即生效，後續訂閱生效或失效時仍會按方案規則調整分組。",
-    "Requests following the user group use this group immediately.": "跟隨使用者分組的請求立即使用此分組。",
-    "Group on subscription expiry": "訂閱結束後分組"
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "立即生效，後續訂閱生效或失效時仍會按方案規則調整分組。"
   }
 }

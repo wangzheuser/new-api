@@ -4380,8 +4380,6 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Giá tạo bộ nhớ đệm (12 giờ): {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Ghi bộ nhớ đệm 12 giờ",
     "缓存创建价格（12小时）": "Giá tạo bộ nhớ đệm (12 giờ)",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Có hiệu lực ngay. Khi gói đăng ký bắt đầu hoặc hết hạn, nhóm có thể thay đổi.",
-    "Requests following the user group use this group immediately.": "Yêu cầu theo nhóm người dùng sẽ dùng nhóm này ngay.",
-    "Group on subscription expiry": "Nhóm khi gói đăng ký hết hạn"
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Có hiệu lực ngay. Khi gói đăng ký bắt đầu hoặc hết hạn, nhóm có thể thay đổi."
   }
 }
