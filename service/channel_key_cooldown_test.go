@@ -38,6 +38,8 @@ func TestMultiKeyPolicyScopesAndRecovery(t *testing.T) {
 		{"workspace", 429, "Workspace allocated quota exceeded, please increase your quota limit.", "", "key", "account_quota", MultiKeyFailureTemporary, 0},
 		{"entitlement", 403, "token plan entitlement exhausted", "", "key", "account_quota", MultiKeyFailureTemporary, 0},
 		{"generic quota text", 403, "quota exceeded", "", "key", "account_quota", MultiKeyFailureTemporary, 0},
+		{"kimi subscription", 403, "Your current subscription does not have access to Kimi Code right now. Upgrade your plan to keep coding with Kimi Code.", "1200", "key", "access_unavailable", MultiKeyFailureTemporary, 1200},
+		{"ordinary forbidden", 403, "Permission denied", "", "key", "", MultiKeyFailureNone, 0},
 		{"http date", 429, "limited", now.Add(time.Hour).Format(http.TimeFormat), "channel", "rate_limit", MultiKeyFailureTemporary, 3600},
 		{"invalid delay", 429, "limited", "999999999999999999999", "channel", "rate_limit", MultiKeyFailureTemporary, 0},
 	} {
@@ -59,6 +61,15 @@ func TestMultiKeyPolicyScopesAndRecovery(t *testing.T) {
 	assert.Equal(t, MultiKeyFailureNone, DecideMultiKeyFailure(channel, "model", local, now).Action)
 	channel.OtherSettings = `{"multi_key_auto_disable_override":{"persistent_status_codes":"403","temporary_status_codes":"429","temporary_disable_minutes":10}}`
 	assert.Equal(t, MultiKeyFailureTemporary, DecideMultiKeyFailure(channel, "model", upstreamStatusError(403, "token plan entitlement exhausted"), now).Action)
+	channel.OtherSettings = `{"multi_key_auto_disable_override":{"persistent_status_codes":"401","temporary_status_codes":"403,408,429,503","temporary_disable_minutes":10}}`
+	for _, tc := range []struct {
+		status int
+		scope  string
+	}{{403, "key"}, {408, "channel"}, {429, "channel"}, {503, "channel"}} {
+		d := DecideMultiKeyFailure(channel, "model", upstreamStatusError(tc.status, "generic upstream failure"), now)
+		assert.Equal(t, MultiKeyFailureTemporary, d.Action, "status %d", tc.status)
+		assert.Equal(t, tc.scope, d.Scope, "status %d", tc.status)
+	}
 }
 
 // TestMultiKeyProbeLeaseLifecycle exercises concurrent instances, renewal, expiry and cancellation.

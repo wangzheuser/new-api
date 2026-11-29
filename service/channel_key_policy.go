@@ -59,7 +59,9 @@ func DecideMultiKeyFailure(channel *model.Channel, upstreamModel string, apiErr 
 		d.Action, d.Category, d.Source = MultiKeyFailureTemporary, "access_unavailable", d.Source+":provider"
 		return d
 	}
-	if match := dailyModelLimit.FindStringSubmatch(message); len(match) == 4 && upstreamModel != "" {
+	if status == http.StatusForbidden && strings.Contains(message, "your current subscription does not have access to kimi code") {
+		d.Model, d.Category, quota = upstreamModel, "access_unavailable", true
+	} else if match := dailyModelLimit.FindStringSubmatch(message); len(match) == 4 && upstreamModel != "" {
 		d.Scope, d.Model, d.Category = multiKeyScopeKey, upstreamModel, "daily_quota"
 		hours, e1 := strconv.ParseInt(match[2], 10, 32)
 		minutes, e2 := strconv.ParseInt(match[3], 10, 32)
@@ -110,10 +112,10 @@ func DecideMultiKeyFailure(channel *model.Channel, upstreamModel string, apiErr 
 		d.Source += ":provider"
 		return d
 	}
-	if !quota && !operation_setting.MatchMultiKeyStatusCode(setting.TemporaryStatusCodes, status) {
+	if !operation_setting.MatchMultiKeyStatusCode(setting.TemporaryStatusCodes, status) {
 		return d
 	}
-	d.Action, d.Scope, d.Category = MultiKeyFailureTemporary, multiKeyScopeChannel, "upstream_status"
+	d.Action, d.Category = MultiKeyFailureTemporary, "upstream_status"
 	if header := apiErr.GetUpstreamRetryAfter(); header != "" {
 		at, valid := parseMultiKeyRetryAfter(header, now)
 		if valid && at > d.RecoverAt {

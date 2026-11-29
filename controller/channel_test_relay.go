@@ -66,6 +66,9 @@ func testTextChannel(c *gin.Context, recorder *httptest.ResponseRecorder, channe
 		result.upstreamStatus = http.StatusOK
 	} else if info != nil && info.LastError != nil {
 		result.upstreamStatus, _ = info.LastError.GetUpstreamStatusCode()
+		if _, ok := info.LastError.GetUpstreamFailureStatus(); ok {
+			result.upstreamError = info.LastError
+		}
 	}
 	if buffer := relaycommon.CurrentResponseOverrideBuffer(c); buffer != nil {
 		buffer.Discard(c)

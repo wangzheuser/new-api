@@ -45,6 +45,7 @@ type testResult struct {
 	context               *gin.Context
 	localErr              error
 	newAPIError           *types.NewAPIError
+	upstreamError         *types.NewAPIError
 	responseBody          []byte
 	responseBodyTruncated bool
 	upstreamStatus        int
@@ -2311,6 +2312,9 @@ func performOneChannelTest(ctx context.Context, target channelTestTarget, testUs
 	summary := channelTestSummary{Tested: 1}
 	shouldBanChannel := false
 	newAPIError := result.newAPIError
+	if allowDisable && isChannelEnabled && channel.ChannelInfo.IsMultiKey && result.upstreamError != nil {
+		newAPIError = result.upstreamError
+	}
 	if newAPIError != nil {
 		shouldBanChannel = service.ShouldDisableChannel(newAPIError)
 		if channel.ChannelInfo.IsMultiKey {
