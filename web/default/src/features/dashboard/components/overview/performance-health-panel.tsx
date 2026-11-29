@@ -23,7 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
+import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
 import {
   formatLatency,
   formatThroughput,
@@ -60,8 +60,13 @@ export function PerformanceHealthPanel() {
   const { t } = useTranslation()
   const userGroup = useAuthStore((state) => state.auth.user?.group)
   const metricsQuery = useQuery({
-    queryKey: ['perf-metrics-summary', PERFORMANCE_WINDOW_HOURS, userGroup],
-    queryFn: () => getPerfMetricsSummary(PERFORMANCE_WINDOW_HOURS, userGroup),
+    queryKey: [
+      'dashboard-perf-metrics-summary',
+      PERFORMANCE_WINDOW_HOURS,
+      userGroup,
+    ],
+    queryFn: () =>
+      getDashboardPerfMetricsSummary(PERFORMANCE_WINDOW_HOURS, userGroup),
     staleTime: 60 * 1000,
     retry: false,
   })

@@ -422,3 +422,27 @@ func TestNormalizeCacheCreationSplit(t *testing.T) {
 func ptr[T any](value T) *T {
 	return &value
 }
+
+func TestClaudeStreamRetainsTextAlongsideReasoning(t *testing.T) {
+	info := &convmeta.Values{ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{LastMessagesType: convmeta.LastMessageTypeNone}}
+	info.SendResponseCount = 1
+	first := &dto.ChatCompletionsStreamResponse{Choices: []dto.ChatCompletionsStreamResponseChoice{{}}}
+	StreamResponseOpenAI2Claude(first, info)
+	info.SendResponseCount = 2
+	first.Choices[0].Delta.ReasoningContent = ptr("reason")
+	first.Choices[0].Delta.Content = ptr("answer")
+	events := StreamResponseOpenAI2Claude(first, info)
+	var values []string
+	for _, event := range events {
+		if event.Delta == nil {
+			continue
+		}
+		if event.Delta.Thinking != nil {
+			values = append(values, *event.Delta.Thinking)
+		}
+		if event.Delta.Text != nil {
+			values = append(values, *event.Delta.Text)
+		}
+	}
+	assert.Equal(t, []string{"reason", "answer"}, values)
+}

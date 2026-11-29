@@ -57,6 +57,7 @@ import {
 } from '@/features/performance-metrics/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { DEFAULT_TOKEN_UNIT, FILTER_ALL } from '../constants'
 import { usePricingData } from '../hooks/use-pricing-data'
@@ -182,8 +183,14 @@ function OverviewSummaryGrid(props: {
   const { t } = useTranslation()
   const performanceGroup =
     props.selectedGroup === FILTER_ALL ? undefined : props.selectedGroup
+  const viewerId = useAuthStore((state) => state.auth.user?.id)
   const metricsQuery = useQuery({
-    queryKey: ['perf-metrics', props.model.model_name, performanceGroup],
+    queryKey: [
+      'perf-metrics',
+      viewerId,
+      props.model.model_name,
+      performanceGroup,
+    ],
     queryFn: () => getPerfMetrics(props.model.model_name, 24, performanceGroup),
     staleTime: 60 * 1000,
   })

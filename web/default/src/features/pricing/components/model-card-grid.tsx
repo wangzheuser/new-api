@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   DEFAULT_PRICING_PAGE_SIZE,
@@ -53,8 +54,9 @@ export function ModelCardGrid(props: ModelCardGridProps) {
   const totalPages = Math.max(1, Math.ceil(props.models.length / pageSize))
   const currentPage = Math.min(page, totalPages)
 
+  const viewerId = useAuthStore((state) => state.auth.user?.id)
   const perfQuery = useQuery({
-    queryKey: ['perf-metrics-summary', 24, performanceGroup],
+    queryKey: ['perf-metrics-summary', viewerId, 24, performanceGroup],
     queryFn: () => getPerfMetricsSummary(24, performanceGroup),
     staleTime: 60 * 1000,
     retry: false,

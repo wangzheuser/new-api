@@ -17,11 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useRef } from 'react';
+import React, { useContext, useRef } from 'react';
 import { Button, Typography, Toast, Modal, Dropdown } from '@douyinfe/semi-ui';
 import { Download, Upload, RotateCcw, Settings2 } from 'lucide-react';
+import { UserContext } from '../../context/User';
 import { useTranslation } from 'react-i18next';
 import {
+  saveConfig,
   exportConfig,
   importConfig,
   clearConfig,
@@ -36,22 +38,16 @@ const ConfigManager = ({
   styleState,
   messages,
 }) => {
+  const [userState] = useContext(UserContext);
+  const owner = userState?.user?.id;
   const { t } = useTranslation();
   const fileInputRef = useRef(null);
 
   const handleExport = () => {
     try {
       // 在导出前先保存当前配置，确保导出的是最新内容
-      const configWithTimestamp = {
-        ...currentConfig,
-        timestamp: new Date().toISOString(),
-      };
-      localStorage.setItem(
-        'playground_config',
-        JSON.stringify(configWithTimestamp),
-      );
-
-      exportConfig(currentConfig, messages);
+      saveConfig(currentConfig, owner);
+      exportConfig(currentConfig, messages, owner);
       Toast.success({
         content: t('配置已导出到下载文件夹'),
         duration: 3,
@@ -73,7 +69,7 @@ const ConfigManager = ({
     if (!file) return;
 
     try {
-      const importedConfig = await importConfig(file);
+      const importedConfig = await importConfig(file, owner);
 
       Modal.confirm({
         title: t('确认导入配置'),
@@ -123,7 +119,7 @@ const ConfigManager = ({
             type: 'danger',
           },
           onOk: () => {
-            clearConfig();
+            clearConfig(owner);
             onConfigReset({ resetMessages: true });
             Toast.success({
               content: t('配置和消息已全部重置'),
@@ -131,7 +127,7 @@ const ConfigManager = ({
             });
           },
           onCancel: () => {
-            clearConfig();
+            clearConfig(owner);
             onConfigReset({ resetMessages: false });
             Toast.success({
               content: t('配置已重置，对话消息已保留'),
@@ -144,8 +140,8 @@ const ConfigManager = ({
   };
 
   const getConfigStatus = () => {
-    if (hasStoredConfig()) {
-      const timestamp = getConfigTimestamp();
+    if (hasStoredConfig(owner)) {
+      const timestamp = getConfigTimestamp(owner);
       if (timestamp) {
         const date = new Date(timestamp);
         return t('上次保存: ') + date.toLocaleString();

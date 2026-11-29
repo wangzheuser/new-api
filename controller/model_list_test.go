@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -598,4 +599,81 @@ func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {
 	var stored model.User
 	require.NoError(t, db.First(&stored, user.Id).Error)
 	assert.Equal(t, hashedPassword, stored.Password)
+}
+
+func TestPricingGroupsDoNotModifySharedCache(t *testing.T) {
+	pricing := []model.Pricing{{EnableGroup: []string{"all", "private"}}}
+	for range 2 {
+		result := filterPricingByUsableGroups(pricing, map[string]string{"default": "Default"})
+		require.Len(t, result, 1)
+		require.Equal(t, []string{"all"}, result[0].EnableGroup)
+		require.Equal(t, []string{"all", "private"}, pricing[0].EnableGroup)
+	}
+}
+
+func TestPerformanceMetricsFollowViewerGroups(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
+	originalRatios, originalUsable := ratio_setting.GroupRatio2JSONString(), setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalUsable))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"public":1,"private":2}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"public":"Public"}`))
+	require.NoError(t, db.Create(&model.UserGroupGrant{UserId: 42, GroupName: "private"}).Error)
+	for _, group := range []string{"public", "private"} {
+		require.NoError(t, db.Create(&model.PerfMetric{ModelName: group + "-model", Group: group,
+			BucketTs: time.Now().Truncate(time.Hour).Unix(), RequestCount: 120, SuccessCount: 120}).Error)
+	}
+	for _, tc := range []struct {
+		name, query string
+		userID      int
+		handler     gin.HandlerFunc
+		status      int
+		visible     bool
+	}{
+		{"anonymous summary", "", 0, GetPerfMetricsSummary, 200, false},
+		{"anonymous private filter", "?group=private", 0, GetPerfMetricsSummary, 400, false},
+		{"ordinary account", "", 43, GetPerfMetricsSummary, 200, false},
+		{"account with grant", "", 42, GetPerfMetricsSummary, 200, true},
+		{"admin summary", "", 0, GetDashboardPerfMetricsSummary, 200, true},
+		{"anonymous model details", "?model=private-model", 0, GetPerfMetrics, 200, false},
+		{"granted model details", "?model=private-model", 42, GetPerfMetrics, 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/"+tc.query, nil)
+			c.Set("id", tc.userID)
+			tc.handler(c)
+			require.Equal(t, tc.status, recorder.Code)
+			if tc.status != http.StatusOK {
+				return
+			}
+			var res struct {
+				Success bool
+				Data    struct {
+					Models []struct {
+						Model string `json:"model_name"`
+					}
+					Groups []struct{ Group string }
+				}
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &res))
+			require.True(t, res.Success)
+			var found bool
+			for _, m := range res.Data.Models {
+				if m.Model == "private-model" {
+					found = true
+				}
+			}
+			for _, g := range res.Data.Groups {
+				if g.Group == "private" {
+					found = true
+				}
+			}
+			assert.Equal(t, tc.visible, found)
+		})
+	}
 }

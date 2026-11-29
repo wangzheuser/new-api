@@ -88,3 +88,5 @@ func TestFinalizeTextBillingRefundApplicationIsIdempotent(t *testing.T) {
 	assert.Equal(t, relaycommon.BillingRefunded, second)
 	assert.Equal(t, 1, spy.refundCalls)
 }
+
+func (s *textBillingFinalizerSpy) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useAuthStore } from '@/stores/auth-store'
+
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundInput } from './components/input/playground-input'
 import {
@@ -26,6 +28,11 @@ import {
 } from './hooks'
 
 export function Playground() {
+  const owner = useAuthStore((state) => state.auth.user?.id)
+  return owner ? <AccountPlayground key={owner} owner={owner} /> : null
+}
+
+function AccountPlayground({ owner }: { owner: number }) {
   const {
     config,
     parameterEnabled,
@@ -39,7 +46,7 @@ export function Playground() {
     updateConfig,
     updateParameterEnabled,
     clearMessages,
-  } = usePlaygroundState()
+  } = usePlaygroundState(owner)
 
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config,

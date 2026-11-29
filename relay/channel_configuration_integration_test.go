@@ -1054,3 +1054,7 @@ func TestChannelConfigurationUploadClients(t *testing.T) {
 		}
 	}
 }
+
+func (r *channelConfigurationReservation) ReserveBeforeSubmit(quota int) error {
+	return r.Reserve(quota)
+}

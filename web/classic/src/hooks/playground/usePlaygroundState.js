@@ -27,6 +27,7 @@ import {
   MESSAGE_STATUS,
 } from '../../constants/playground.constants';
 import {
+  clearMessages as clearStoredMessages,
   loadConfig,
   saveConfig,
   loadMessages,
@@ -34,13 +35,13 @@ import {
 } from '../../components/playground/configStorage';
 import { processIncompleteThinkTags } from '../../helpers';
 
-export const usePlaygroundState = () => {
+export const usePlaygroundState = (owner) => {
   const { t } = useTranslation();
 
   // 使用惰性初始化，确保只在组件首次挂载时加载配置和消息
-  const [savedConfig] = useState(() => loadConfig());
+  const [savedConfig] = useState(() => loadConfig(owner));
   const [initialMessages] = useState(() => {
-    const loaded = loadMessages();
+    const loaded = loadMessages(owner);
     // 检查是否是旧的中文默认消息，如果是则清除
     if (
       loaded &&
@@ -55,7 +56,7 @@ export const usePlaygroundState = () => {
 
       if (hasOldChinese) {
         // 清除旧的默认消息
-        localStorage.removeItem('playground_messages');
+        clearStoredMessages(owner);
         return null;
       }
     }
@@ -135,9 +136,9 @@ export const usePlaygroundState = () => {
   const saveMessagesImmediately = useCallback(
     (messagesToSave) => {
       // 如果提供了参数，使用参数；否则使用当前状态
-      saveMessages(messagesToSave || message);
+      saveMessages(messagesToSave || message, owner);
     },
-    [message],
+    [message, owner],
   );
 
   // 配置保存
@@ -154,9 +155,10 @@ export const usePlaygroundState = () => {
         customRequestMode,
         customRequestBody,
       };
-      saveConfig(configToSave);
+      saveConfig(configToSave, owner);
     }, 1000);
   }, [
+    owner,
     inputs,
     parameterEnabled,
     showDebugPanel,

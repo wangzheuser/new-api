@@ -22,19 +22,21 @@ import {
   DEFAULT_CONFIG,
 } from '../../constants/playground.constants';
 
-const MESSAGES_STORAGE_KEY = 'playground_messages';
-
 /**
  * 保存配置到 localStorage
  * @param {Object} config - 要保存的配置对象
  */
-export const saveConfig = (config) => {
+export const saveConfig = (config, owner) => {
+  if (!(owner > 0)) return;
   try {
     const configToSave = {
       ...config,
       timestamp: new Date().toISOString(),
     };
-    localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(configToSave));
+    localStorage.setItem(
+      `classic:${STORAGE_KEYS.CONFIG}:${owner}`,
+      JSON.stringify(configToSave),
+    );
   } catch (error) {
     console.error('保存配置失败:', error);
   }
@@ -44,13 +46,17 @@ export const saveConfig = (config) => {
  * 保存消息到 localStorage
  * @param {Array} messages - 要保存的消息数组
  */
-export const saveMessages = (messages) => {
+export const saveMessages = (messages, owner) => {
+  if (!(owner > 0)) return;
   try {
     const messagesToSave = {
       messages,
       timestamp: new Date().toISOString(),
     };
-    localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(messagesToSave));
+    localStorage.setItem(
+      `classic:${STORAGE_KEYS.MESSAGES}:${owner}`,
+      JSON.stringify(messagesToSave),
+    );
   } catch (error) {
     console.error('保存消息失败:', error);
   }
@@ -60,9 +66,12 @@ export const saveMessages = (messages) => {
  * 从 localStorage 加载配置
  * @returns {Object} 配置对象，如果不存在则返回默认配置
  */
-export const loadConfig = () => {
+export const loadConfig = (owner) => {
+  if (!(owner > 0)) return DEFAULT_CONFIG;
   try {
-    const savedConfig = localStorage.getItem(STORAGE_KEYS.CONFIG);
+    const savedConfig = localStorage.getItem(
+      `classic:${STORAGE_KEYS.CONFIG}:${owner}`,
+    );
     if (savedConfig) {
       const parsedConfig = JSON.parse(savedConfig);
       const parsedMaxTokens = parseInt(parsedConfig?.inputs?.max_tokens, 10);
@@ -100,9 +109,12 @@ export const loadConfig = () => {
  * 从 localStorage 加载消息
  * @returns {Array} 消息数组，如果不存在则返回 null
  */
-export const loadMessages = () => {
+export const loadMessages = (owner) => {
+  if (!(owner > 0)) return null;
   try {
-    const savedMessages = localStorage.getItem(STORAGE_KEYS.MESSAGES);
+    const savedMessages = localStorage.getItem(
+      `classic:${STORAGE_KEYS.MESSAGES}:${owner}`,
+    );
     if (savedMessages) {
       const parsedMessages = JSON.parse(savedMessages);
       return parsedMessages.messages || null;
@@ -117,10 +129,11 @@ export const loadMessages = () => {
 /**
  * 清除保存的配置
  */
-export const clearConfig = () => {
+export const clearConfig = (owner) => {
+  if (!(owner > 0)) return;
   try {
-    localStorage.removeItem(STORAGE_KEYS.CONFIG);
-    localStorage.removeItem(STORAGE_KEYS.MESSAGES); // 同时清除消息
+    localStorage.removeItem(`classic:${STORAGE_KEYS.CONFIG}:${owner}`);
+    localStorage.removeItem(`classic:${STORAGE_KEYS.MESSAGES}:${owner}`); // 同时清除消息
   } catch (error) {
     console.error('清除配置失败:', error);
   }
@@ -129,9 +142,10 @@ export const clearConfig = () => {
 /**
  * 清除保存的消息
  */
-export const clearMessages = () => {
+export const clearMessages = (owner) => {
+  if (!(owner > 0)) return;
   try {
-    localStorage.removeItem(STORAGE_KEYS.MESSAGES);
+    localStorage.removeItem(`classic:${STORAGE_KEYS.MESSAGES}:${owner}`);
   } catch (error) {
     console.error('清除消息失败:', error);
   }
@@ -141,9 +155,12 @@ export const clearMessages = () => {
  * 检查是否有保存的配置
  * @returns {boolean} 是否存在保存的配置
  */
-export const hasStoredConfig = () => {
+export const hasStoredConfig = (owner) => {
+  if (!(owner > 0)) return false;
   try {
-    return localStorage.getItem(STORAGE_KEYS.CONFIG) !== null;
+    return (
+      localStorage.getItem(`classic:${STORAGE_KEYS.CONFIG}:${owner}`) !== null
+    );
   } catch (error) {
     console.error('检查配置失败:', error);
     return false;
@@ -154,9 +171,12 @@ export const hasStoredConfig = () => {
  * 获取配置的最后保存时间
  * @returns {string|null} 最后保存时间的 ISO 字符串
  */
-export const getConfigTimestamp = () => {
+export const getConfigTimestamp = (owner) => {
+  if (!(owner > 0)) return null;
   try {
-    const savedConfig = localStorage.getItem(STORAGE_KEYS.CONFIG);
+    const savedConfig = localStorage.getItem(
+      `classic:${STORAGE_KEYS.CONFIG}:${owner}`,
+    );
     if (savedConfig) {
       const parsedConfig = JSON.parse(savedConfig);
       return parsedConfig.timestamp || null;
@@ -172,11 +192,11 @@ export const getConfigTimestamp = () => {
  * @param {Object} config - 要导出的配置
  * @param {Array} messages - 要导出的消息
  */
-export const exportConfig = (config, messages = null) => {
+export const exportConfig = (config, messages = null, owner) => {
   try {
     const configToExport = {
       ...config,
-      messages: messages || loadMessages(), // 包含消息数据
+      messages: messages || loadMessages(owner), // 包含消息数据
       exportTime: new Date().toISOString(),
       version: '1.0',
     };
@@ -200,7 +220,7 @@ export const exportConfig = (config, messages = null) => {
  * @param {File} file - 包含配置的 JSON 文件
  * @returns {Promise<Object>} 导入的配置对象
  */
-export const importConfig = (file) => {
+export const importConfig = (file, owner) => {
   return new Promise((resolve, reject) => {
     try {
       const reader = new FileReader();
@@ -214,7 +234,7 @@ export const importConfig = (file) => {
               importedConfig.messages &&
               Array.isArray(importedConfig.messages)
             ) {
-              saveMessages(importedConfig.messages);
+              saveMessages(importedConfig.messages, owner);
             }
 
             resolve(importedConfig);

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -869,4 +870,64 @@ func TestSecurityAccountUnbindPreservesUsableLoginMethod(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPasswordResetCodeIsConsumedOnlyOnce(t *testing.T) {
+	const email = "atomic-reset@example.invalid"
+	common.RegisterVerificationCodeWithKey(email, "first", common.PasswordResetPurpose)
+	common.RegisterVerificationCodeWithKey(email, "current", common.PasswordResetPurpose)
+	require.False(t, common.ConsumeCodeWithKey(email, "first", common.PasswordResetPurpose))
+	results := make(chan bool, 2)
+	for range 2 {
+		go func() { results <- common.ConsumeCodeWithKey(email, "current", common.PasswordResetPurpose) }()
+	}
+	require.NotEqual(t, <-results, <-results)
+	require.False(t, common.VerifyCodeWithKey(email, "current", common.PasswordResetPurpose))
+}
+
+func TestPasswordResetEmailDeliveryAndSessionRevocation(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	mailbox := newSecurityMailbox(t)
+	const stored = "Reset+Member@example.com"
+	const normalized = "reset+member@example.com"
+	require.NoError(t, model.DB.Model(user).UpdateColumn("email", stored).Error)
+
+	anonymous := service.AuthIdentity{}
+	requestMail := func(email string) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape(email), "", "", anonymous, SendPasswordResetEmail)
+	}
+	known, unknown := requestMail(normalized), requestMail("absent@example.com")
+	require.Equal(t, http.StatusOK, known.Code)
+	require.JSONEq(t, known.Body.String(), unknown.Body.String())
+	mailbox.mutex.Lock()
+	delivered := append([]string(nil), mailbox.mail[stored]...)
+	recipientCount := len(mailbox.mail)
+	mailbox.mutex.Unlock()
+	require.Equal(t, 1, recipientCount)
+	require.Len(t, delivered, 1)
+	link := regexp.MustCompile("href='([^']+)'").FindStringSubmatch(delivered[0])
+	require.Len(t, link, 2)
+	resetURL, err := url.Parse(link[1])
+	require.NoError(t, err)
+	require.Equal(t, normalized, resetURL.Query().Get("email"))
+	token := resetURL.Query().Get("token")
+	require.NotEmpty(t, token)
+	body, err := common.Marshal(PasswordResetRequest{Email: normalized, Token: token})
+	require.NoError(t, err)
+	reset := func() securityEnrollmentResponse {
+		res := securityEnrollmentRequest(http.MethodPost, "/api/user/reset", string(body), "", anonymous, ResetPassword)
+		var response securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal(res.Body.Bytes(), &response))
+		return response
+	}
+	first := reset()
+	require.True(t, first.Success)
+	var password string
+	require.NoError(t, common.Unmarshal(first.Data, &password))
+	require.NoError(t, model.DB.First(user, user.Id).Error)
+	assert.True(t, common.ValidatePasswordAndHash(password, user.Password))
+	assert.Equal(t, identity.UserAuthVersion+1, user.AuthVersion)
+	_, _, err = service.ValidateLoginSession(identity)
+	require.Error(t, err)
+	assert.False(t, reset().Success)
 }

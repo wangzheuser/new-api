@@ -159,6 +159,14 @@ func (s *BillingSession) GetPreConsumedQuota() int {
 
 // Reserve 在发送上游前补足预扣，结算或退款后不再接受新预扣。
 func (s *BillingSession) Reserve(targetQuota int) error {
+	return s.reserve(targetQuota, false)
+}
+
+func (s *BillingSession) ReserveBeforeSubmit(targetQuota int) error {
+	return s.reserve(targetQuota, true)
+}
+
+func (s *BillingSession) reserve(targetQuota int, requireAvailable bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -168,7 +176,7 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 	if targetQuota < 0 || int64(targetQuota) > math.MaxInt32 {
 		return types.NewError(fmt.Errorf("invalid reserve quota: %d", targetQuota), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
-	if s.trusted || targetQuota <= s.preConsumedQuota {
+	if (s.trusted && !requireAvailable) || targetQuota <= s.preConsumedQuota {
 		return nil
 	}
 	imageRequest := false
@@ -182,7 +190,7 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 		return nil
 	}
 
-	if err := s.reserveFunding(delta, imageRequest); err != nil {
+	if err := s.reserveFunding(delta, requireAvailable || imageRequest); err != nil {
 		return err
 	}
 	if err := s.reserveToken(delta); err != nil {
@@ -193,7 +201,7 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 	s.preConsumedQuota += delta
 	s.tokenConsumed += delta
 	s.extraReserved += delta
-	if imageRequest {
+	if requireAvailable || imageRequest {
 		s.trusted = false
 	}
 	s.syncRelayInfo()

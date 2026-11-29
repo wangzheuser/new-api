@@ -78,13 +78,19 @@ const generateAvatarDataUrl = (username) => {
 };
 
 const Playground = () => {
+  const [userState] = useContext(UserContext);
+  const owner = userState?.user?.id;
+  return owner ? <AccountPlayground key={owner} owner={owner} /> : null;
+};
+
+const AccountPlayground = ({ owner }) => {
   const { t } = useTranslation();
   const [userState] = useContext(UserContext);
   const isMobile = useIsMobile();
   const styleState = { isMobile };
   const [searchParams] = useSearchParams();
 
-  const state = usePlaygroundState();
+  const state = usePlaygroundState(owner);
   const {
     inputs,
     parameterEnabled,

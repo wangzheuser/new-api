@@ -187,3 +187,5 @@ func TestContextOutputLimitFinalGate(t *testing.T) {
 		})
 	}
 }
+
+func (r *rejectedPolicyReserve) ReserveBeforeSubmit(quota int) error { return r.Reserve(quota) }

@@ -172,3 +172,7 @@ func newSettlementResponseOverrideInfo() *relaycommon.RelayInfo {
 		}},
 	}
 }
+
+func (spy *responseOverrideBillingSpy) ReserveBeforeSubmit(quota int) error {
+	return spy.Reserve(quota)
+}

@@ -276,3 +276,5 @@ func TestSystemPromptEstimateSurvivesRealHandlers(t *testing.T) {
 		})
 	}
 }
+
+func (r *reserveCapture) ReserveBeforeSubmit(quota int) error { return r.Reserve(quota) }

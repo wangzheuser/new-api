@@ -13,9 +13,10 @@ import (
 //go:embed lua/rate_limit.lua
 var rateLimitScript string
 
+var rateLimit = redis.NewScript(rateLimitScript)
+
 type RedisLimiter struct {
-	client         *redis.Client
-	limitScriptSHA string
+	client *redis.Client
 }
 
 var (
@@ -26,14 +27,10 @@ var (
 func New(ctx context.Context, r *redis.Client) *RedisLimiter {
 	once.Do(func() {
 		// 预加载脚本
-		limitSHA, err := r.ScriptLoad(ctx, rateLimitScript).Result()
-		if err != nil {
+		if err := rateLimit.Load(ctx, r).Err(); err != nil {
 			common.SysLog(common.LogText("Failed to load rate limit script: %v", err))
 		}
-		instance = &RedisLimiter{
-			client:         r,
-			limitScriptSHA: limitSHA,
-		}
+		instance = &RedisLimiter{client: r}
 	})
 
 	return instance
@@ -53,9 +50,9 @@ func (rl *RedisLimiter) Allow(ctx context.Context, key string, opts ...Option) (
 	}
 
 	// 执行限流
-	result, err := rl.client.EvalSha(
+	result, err := rateLimit.Run(
 		ctx,
-		rl.limitScriptSHA,
+		rl.client,
 		[]string{key},
 		config.Requested,
 		config.Rate,
