@@ -625,6 +625,12 @@ export function UserSubscriptionsDialog(props: Props) {
                             <GroupBadge group={sub.upgrade_group} />
                           </div>
                         )}
+                        {sub.status === 'active' && sub.group_on_end && (
+                          <div className='mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
+                            <span className='text-muted-foreground'>{t('Group on subscription expiry')}</span>
+                            <GroupBadge group={sub.group_on_end} />
+                          </div>
+                        )}
                         {sub.grant_groups.length > 0 && (
                           <div className='mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
                             <span className='text-muted-foreground'>

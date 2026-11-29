@@ -142,9 +142,9 @@ export function UserGroupGrantsSheet(props: Props) {
   const selectableGroups = useMemo(
     () =>
       groupOptions.filter(
-        (group) => group !== data?.base_group && group !== data?.current_group
+        (group) => group !== data?.group
       ),
-    [data?.base_group, data?.current_group, groupOptions]
+    [data?.group, groupOptions]
   )
 
   /** Adds the first group not already present in the editable list. */
@@ -233,11 +233,10 @@ export function UserGroupGrantsSheet(props: Props) {
                   <div className='text-muted-foreground mb-2 text-xs'>
                     {t('Current User Group')}
                   </div>
-                  <GroupBadge group={data.current_group ?? data.base_group} />
-                  {data.current_group &&
-                    data.current_group !== data.base_group && (
+                  <GroupBadge group={data.group} />
+                  {data.group_on_end && (
                       <div className='text-muted-foreground mt-1 text-xs'>
-                        {t('Subscription Upgrade')}
+                        {t('Group on subscription expiry')}{' '}{data.group_on_end}
                       </div>
                     )}
                 </div>

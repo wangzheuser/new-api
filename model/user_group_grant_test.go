@@ -9,6 +9,99 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestManualGroupChangeKeepsSubscriptionTransitions(t *testing.T) {
+	truncateTables(t)
+	user := &User{Username: "manual_round", Status: common.UserStatusEnabled, Group: "default"}
+	require.NoError(t, DB.Create(user).Error)
+	plan := &SubscriptionPlan{Id: 9872, Title: "VIP", Currency: "USD", DurationUnit: SubscriptionDurationHour, DurationValue: 1,
+		RepeatPurchaseMode: SubscriptionRepeatPurchaseIndependent, UpgradeGroup: "vip", DowngradeGroup: "default"}
+	var first, second *SubscriptionApplyResult
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) (err error) {
+		first, err = CreateUserSubscriptionFromPlanTx(tx, user.Id, plan, SubscriptionApplyOptions{Source: "admin"})
+		return err
+	}))
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, "vip", user.Group)
+	user.Group = "manual"
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error { return user.EditWithTx(tx, false) }))
+	user.Group = "vip"
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error { return user.EditWithTx(tx, false) }))
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) (err error) {
+		second, err = CreateUserSubscriptionFromPlanTx(tx, user.Id, plan, SubscriptionApplyOptions{Source: "admin"})
+		return err
+	}))
+	require.NoError(t, DB.Model(&UserSubscription{}).Where("id IN ?", []int{first.Subscription.Id, second.Subscription.Id}).Update("end_time", GetDBTimestamp()-1).Error)
+	require.NoError(t, ReconcileDueUserSubscriptions(user.Id))
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, "default", user.Group)
+	assert.Empty(t, first.Subscription.GrantGroups)
+}
+
+func TestSubscriptionGroupBoundaryTransitions(t *testing.T) {
+	for _, nextUpgrade := range []string{"", "svip"} {
+		t.Run(nextUpgrade, func(t *testing.T) {
+			truncateTables(t)
+			now := GetDBTimestamp()
+			user := &User{Username: "group_boundary", Group: "manual", Status: common.UserStatusEnabled}
+			require.NoError(t, DB.Create(user).Error)
+			ending := &UserSubscription{UserId: user.Id, PlanId: 1, Status: "active", StartTime: now - 60, EndTime: now,
+				UpgradeGroup: "vip", DowngradeGroup: "default", GroupOnEnd: "default"}
+			require.NoError(t, DB.Create(ending).Error)
+			if nextUpgrade != "" {
+				require.NoError(t, DB.Create(&UserSubscription{UserId: user.Id, PlanId: 2, Status: "scheduled", StartTime: now, EndTime: now + 3600, UpgradeGroup: nextUpgrade}).Error)
+			}
+			_, _, _, err := reconcileDueSubscriptionsForUser(user.Id, now)
+			require.NoError(t, err)
+			require.NoError(t, DB.First(user, user.Id).Error)
+			if nextUpgrade == "" {
+				assert.Equal(t, "default", user.Group)
+			} else {
+				assert.Equal(t, nextUpgrade, user.Group)
+				var next UserSubscription
+				require.NoError(t, DB.Where("user_id = ? AND status = ?", user.Id, "active").First(&next).Error)
+				assert.Equal(t, "default", next.GroupOnEnd)
+			}
+			require.NoError(t, DB.Model(user).Update("group", "later-manual").Error)
+			_, _, _, err = reconcileDueSubscriptionsForUser(user.Id, now)
+			require.NoError(t, err)
+			require.NoError(t, DB.First(user, user.Id).Error)
+			assert.Equal(t, "later-manual", user.Group)
+		})
+	}
+}
+
+func TestAdminEndsDueSubscriptionAppliesGroupTransitionOnce(t *testing.T) {
+	for _, archive := range []bool{false, true} {
+		truncateTables(t)
+		now := GetDBTimestamp()
+		username := "admin_due_cancel"
+		if archive {
+			username = "admin_due_archive"
+		}
+		user := &User{Username: username, AffCode: username, Group: "manual", Status: common.UserStatusEnabled}
+		require.NoError(t, DB.Create(user).Error)
+		sub := &UserSubscription{UserId: user.Id, PlanId: 1, Status: "active", StartTime: now - 60, EndTime: now - 1,
+			UpgradeGroup: "vip", GroupOnEnd: "default"}
+		require.NoError(t, DB.Create(sub).Error)
+		if archive {
+			_, err := AdminDeleteUserSubscription(sub.Id)
+			require.NoError(t, err)
+		} else {
+			_, err := AdminInvalidateUserSubscription(sub.Id)
+			require.NoError(t, err)
+		}
+		require.NoError(t, DB.First(user, user.Id).Error)
+		assert.Equal(t, "default", user.Group)
+		require.NoError(t, DB.First(sub, sub.Id).Error)
+		assert.Equal(t, now-1, sub.EndTime)
+		require.NoError(t, DB.Model(user).Update("group", "later-manual").Error)
+		_, err := AdminDeleteUserSubscription(sub.Id)
+		require.NoError(t, err)
+		require.NoError(t, DB.First(user, user.Id).Error)
+		assert.Equal(t, "later-manual", user.Group)
+	}
+}
+
 // TestUserGroupGrantLifecycle verifies manual grants and subscription snapshots form one active union.
 func TestUserGroupGrantLifecycle(t *testing.T) {
 	truncateTables(t)
@@ -120,7 +213,7 @@ func TestSubscriptionUpgradeConflictAndRequestReconciliation(t *testing.T) {
 		_, err := CreateUserSubscriptionFromPlanTx(tx, user.Id, svipPlan, SubscriptionApplyOptions{Source: "admin"})
 		return err
 	})
-	require.ErrorContains(t, err, "基础分组升级 vip")
+	require.ErrorContains(t, err, "分组升级 vip")
 
 	require.NoError(t, DB.Model(&UserSubscription{}).Where("id = ?", vipResult.Subscription.Id).
 		Updates(map[string]interface{}{"end_time": GetDBTimestamp() - 1, "status": "active"}).Error)
@@ -168,8 +261,8 @@ func TestSubscriptionGrantGroupsFundEveryGrantedScope(t *testing.T) {
 	assert.False(t, allow)
 }
 
-// TestOverlappingSameUpgradeRestoresOriginalBaseGroup verifies parallel upgrades share one base snapshot.
-func TestOverlappingSameUpgradeRestoresOriginalBaseGroup(t *testing.T) {
+// TestOverlappingSameUpgradeRestoresOriginalGroup verifies parallel upgrades share one base snapshot.
+func TestOverlappingSameUpgradeRestoresOriginalGroup(t *testing.T) {
 	truncateTables(t)
 	user := &User{Id: 9841, Username: "parallel_upgrade_user", Status: common.UserStatusEnabled, Group: "default"}
 	require.NoError(t, DB.Create(user).Error)
@@ -191,8 +284,8 @@ func TestOverlappingSameUpgradeRestoresOriginalBaseGroup(t *testing.T) {
 	}))
 	require.NotNil(t, first)
 	require.NotNil(t, second)
-	assert.Equal(t, "default", first.Subscription.PrevUserGroup)
-	assert.Equal(t, "default", second.Subscription.PrevUserGroup)
+	assert.Equal(t, "default", first.Subscription.GroupOnEnd)
+	assert.Equal(t, "default", second.Subscription.GroupOnEnd)
 
 	now := GetDBTimestamp()
 	require.NoError(t, DB.Model(&UserSubscription{}).Where("id = ?", first.Subscription.Id).

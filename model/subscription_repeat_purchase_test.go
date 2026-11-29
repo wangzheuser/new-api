@@ -351,13 +351,13 @@ func TestRepeatedSubscriptionReopensResetScheduleAndPreservesPreviousGroup(t *te
 
 	first := applyRepeatPurchase(t, 3601, plan, SubscriptionApplyModePlanDefault, true, "order")
 	assert.Zero(t, first.Subscription.NextResetTime)
-	assert.Equal(t, "default", first.Subscription.PrevUserGroup)
+	assert.Equal(t, "default", first.Subscription.GroupOnEnd)
 
 	second := applyRepeatPurchase(t, 3601, plan, SubscriptionApplyModePlanDefault, true, "order")
 
 	assert.Equal(t, first.Subscription.EndTime+60, second.Subscription.EndTime)
 	assert.Equal(t, first.Subscription.StartTime+120, second.Subscription.NextResetTime)
-	assert.Equal(t, "default", second.Subscription.PrevUserGroup)
+	assert.Equal(t, "default", second.Subscription.GroupOnEnd)
 }
 
 func TestExtendTimeResetQuotaKeepsOrReopensResetSchedule(t *testing.T) {
@@ -655,8 +655,8 @@ func TestReconcileDueUserSubscriptionsActivatesScheduledRenewal(t *testing.T) {
 	user := &User{Id: 4401, Username: "scheduled_activation_user", Status: common.UserStatusEnabled, Group: "default"}
 	require.NoError(t, DB.Create(user).Error)
 	require.NoError(t, DB.Create(&[]UserSubscription{
-		{Id: 4402, UserId: user.Id, PlanId: 1, Status: "active", StartTime: now - 3600, EndTime: now - 1, UpgradeGroup: "vip", PrevUserGroup: "default"},
-		{Id: 4403, UserId: user.Id, PlanId: 2, Status: "scheduled", StartTime: now - 1, EndTime: now + 3600, UpgradeGroup: "vip", PrevUserGroup: "default"},
+		{Id: 4402, UserId: user.Id, PlanId: 1, Status: "active", StartTime: now - 3600, EndTime: now - 1, UpgradeGroup: "vip", GroupOnEnd: "default"},
+		{Id: 4403, UserId: user.Id, PlanId: 2, Status: "scheduled", StartTime: now - 1, EndTime: now + 3600, UpgradeGroup: "vip", GroupOnEnd: "default"},
 	}).Error)
 
 	require.NoError(t, ReconcileDueUserSubscriptions(user.Id))

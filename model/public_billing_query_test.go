@@ -28,7 +28,7 @@ func TestGetAllPublicUserSubscriptionsSelectsOwnerFields(t *testing.T) {
 		NextResetTime:   now + 1800,
 		QuotaScope:      SubscriptionQuotaGroups, GrantGroups: GroupNames{"premium", "vip"},
 		UpgradeGroup:        "operator-upgrade",
-		PrevUserGroup:       "operator-previous",
+		GroupOnEnd:       "operator-previous",
 		DowngradeGroup:      "operator-downgrade",
 		AllowWalletOverflow: true,
 	}).Error)
@@ -46,7 +46,7 @@ func TestGetAllPublicUserSubscriptionsSelectsOwnerFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "user_id")
 	assert.NotContains(t, string(encoded), "source")
-	assert.NotContains(t, string(encoded), "prev_user_group")
+	assert.NotContains(t, string(encoded), "group_on_end")
 	assert.NotContains(t, string(encoded), "upgrade_group")
 	assert.NotContains(t, string(encoded), "downgrade_group")
 }

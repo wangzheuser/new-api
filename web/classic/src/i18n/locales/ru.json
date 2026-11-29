@@ -3866,6 +3866,9 @@
     "12h缓存创建价格": "Цена записи в кэш (12 ч)",
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Цена записи в кэш (12 ч): {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Запись в кэш (12 часов)",
-    "缓存创建价格（12小时）": "Цена записи в кэш (12 часов)"
+    "缓存创建价格（12小时）": "Цена записи в кэш (12 часов)",
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Применяется сразу. Активация или окончание подписки может изменить группу.",
+    "Requests following the user group use this group immediately.": "Запросы, следующие группе пользователя, сразу используют эту группу.",
+    "Group on subscription expiry": "Группа по окончании подписки"
   }
 }

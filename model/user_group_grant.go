@@ -76,7 +76,7 @@ func ReplaceUserGroupGrants(userId int, revision string, grants []UserGroupGrant
 			if found && existing.ExpiresAt == grant.ExpiresAt {
 				continue
 			}
-			if (grant.GroupName == user.Group || grant.GroupName == user.EffectiveBaseGroup()) || !ratio_setting.ContainsGroupRatio(grant.GroupName) ||
+			if grant.GroupName == user.Group || !ratio_setting.ContainsGroupRatio(grant.GroupName) ||
 				(grant.ExpiresAt != 0 && grant.ExpiresAt <= now) {
 				return common.NewMessage("The benefit group or its expiration is invalid")
 			}

@@ -3815,6 +3815,9 @@
     "12h缓存创建价格": "キャッシュ作成価格（12時間）",
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "キャッシュ作成価格（12時間）: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "キャッシュ作成-12時間",
-    "缓存创建价格（12小时）": "キャッシュ作成価格（12時間）"
+    "缓存创建价格（12小时）": "キャッシュ作成価格（12時間）",
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "即時に適用されます。以後、サブスクリプションの開始・終了時にグループが変更される場合があります。",
+    "Requests following the user group use this group immediately.": "ユーザーグループに従うリクエストに即時適用されます。",
+    "Group on subscription expiry": "サブスクリプション終了後のグループ"
   }
 }

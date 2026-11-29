@@ -38,8 +38,8 @@ type subscriptionGroupGrantView struct {
 
 type adminUserGroupGrantResponse struct {
 	Revision           string                       `json:"revision"`
-	CurrentGroup       string                       `json:"current_group"`
-	BaseGroup          string                       `json:"base_group"`
+	Group              string                       `json:"group"`
+	GroupOnEnd         string                       `json:"group_on_end"`
 	SystemGroups       []string                     `json:"system_groups"`
 	ManualGrants       []adminUserGroupGrantView    `json:"manual_grants"`
 	SubscriptionGrants []subscriptionGroupGrantView `json:"subscription_grants"`
@@ -74,6 +74,9 @@ func getManagedUser(c *gin.Context, userId int) (*model.User, bool) {
 
 // buildAdminUserGroupGrantResponse builds the current grant and effective-group view.
 func buildAdminUserGroupGrantResponse(user *model.User) (*adminUserGroupGrantResponse, error) {
+	if err := model.LoadUserGroupSchedules([]*model.User{user}); err != nil {
+		return nil, err
+	}
 	now := common.GetTimestamp()
 	manualGrants, err := model.GetUserGroupGrants(user.Id)
 	if err != nil {
@@ -117,15 +120,15 @@ func buildAdminUserGroupGrantResponse(user *model.User) (*adminUserGroupGrantRes
 		})
 	}
 
-	configuredGroups := service.GetUserUsableGroups(user.EffectiveBaseGroup())
-	delete(configuredGroups, user.EffectiveBaseGroup())
+	configuredGroups := service.GetUserUsableGroups(user.Group)
+	delete(configuredGroups, user.Group)
 	systemGroups := make([]string, 0, len(configuredGroups))
 	for group := range configuredGroups {
 		systemGroups = append(systemGroups, group)
 	}
 	sort.Strings(systemGroups)
 
-	effectiveGroupMap, err := service.GetUserEffectiveGroups(user.Id, user.EffectiveBaseGroup())
+	effectiveGroupMap, err := service.GetUserEffectiveGroups(user.Id, user.Group)
 	if err != nil {
 		return nil, err
 	}
@@ -137,8 +140,8 @@ func buildAdminUserGroupGrantResponse(user *model.User) (*adminUserGroupGrantRes
 
 	return &adminUserGroupGrantResponse{
 		Revision:           model.UserGroupGrantRevision(manualGrants),
-		BaseGroup:          user.Group,
-		CurrentGroup:       user.EffectiveBaseGroup(),
+		Group:              user.Group,
+		GroupOnEnd:         user.GroupOnEnd,
 		SystemGroups:       systemGroups,
 		ManualGrants:       manualViews,
 		SubscriptionGrants: subscriptionViews,

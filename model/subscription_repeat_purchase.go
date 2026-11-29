@@ -54,9 +54,6 @@ type SubscriptionApplyResult struct {
 	Quantity       int               `json:"quantity"`
 	Before         *UserSubscription `json:"-"`
 	Revision       string            `json:"revision,omitempty"`
-	// PrevUserGroup and Params preserve the legacy admin response shape.
-	PrevUserGroup string         `json:"-"`
-	Params        map[string]any `json:"-"`
 }
 
 // NormalizeSubscriptionQuantity applies the legacy single-allocation default and validates explicit quantities.
@@ -233,14 +230,12 @@ func mergeRepeatedUserSubscriptionTx(tx *gorm.DB, plan *SubscriptionPlan, incomi
 
 	if mode == SubscriptionRepeatPurchaseReplace {
 		createdAt := target.CreatedAt
-		previousGroup := target.PrevUserGroup
+		previousGroup := target.GroupOnEnd
 		target = *incoming
 		target.Id = before.Id
 		target.CreatedAt = createdAt
 		target.AllocationCount = allocationCount + quantity
-		if previousGroup != "" {
-			target.PrevUserGroup = previousGroup
-		}
+		target.GroupOnEnd = previousGroup
 	} else {
 		extendTime := mode == SubscriptionRepeatPurchaseExtendTime ||
 			mode == SubscriptionRepeatPurchaseExtendTimeAddQuota ||
@@ -313,8 +308,6 @@ func mergeRepeatedUserSubscriptionTx(tx *gorm.DB, plan *SubscriptionPlan, incomi
 		Before:       &before,
 		Revision:     revision,
 	}
-	result.PrevUserGroup = target.PrevUserGroup
-	result.Params = map[string]any{"group": target.UpgradeGroup}
 	return result, nil
 }
 
@@ -334,7 +327,7 @@ func subscriptionApplyRevision(plan *SubscriptionPlan, before, incoming *UserSub
 		before = &target
 	}
 	data, err := common.Marshal([]any{plan, before, mode, options.ActivationMode,
-		incoming.UserId, incoming.AllocationCount, incoming.PrevUserGroup, start})
+		incoming.UserId, incoming.AllocationCount, incoming.GroupOnEnd, start})
 	if err != nil {
 		return "", err
 	}

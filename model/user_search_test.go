@@ -100,8 +100,8 @@ func TestSearchUsersFiltersAllEffectiveGroupSources(t *testing.T) {
 	}).Error)
 
 	users, total, err := SearchUsers(UserSearchFilters{
-		EffectiveGroup:      "target",
-		EffectiveBaseGroups: []string{"base-match"},
+		EffectiveGroup: "target",
+		CurrentGroups:  []string{"base-match"},
 	}, 0, 20)
 	require.NoError(t, err)
 	assert.EqualValues(t, 5, total)
@@ -126,8 +126,8 @@ func TestSearchUsersEscapesGrantGroupLikeMetacharacters(t *testing.T) {
 	assert.Equal(t, 8300, users[0].Id)
 }
 
-// TestSearchUsersCombinesFiltersAndPreservesBaseGroup verifies AND composition and legacy group filtering.
-func TestSearchUsersCombinesFiltersAndPreservesBaseGroup(t *testing.T) {
+// TestSearchUsersCombinesFiltersAndPreservesGroup verifies AND composition and legacy group filtering.
+func TestSearchUsersCombinesFiltersAndPreservesGroup(t *testing.T) {
 	truncateTables(t)
 	now := common.GetTimestamp()
 	seedUserSearchUser(t, 8400, "matching-user")
@@ -148,7 +148,7 @@ func TestSearchUsersCombinesFiltersAndPreservesBaseGroup(t *testing.T) {
 	planID := 40
 	users, total, err := SearchUsers(UserSearchFilters{
 		Keyword:            "matching",
-		BaseGroup:          "legacy",
+		Group:              "legacy",
 		Status:             &status,
 		Role:               &role,
 		ActiveSubscription: &active,

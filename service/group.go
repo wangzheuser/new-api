@@ -88,16 +88,16 @@ func GetUserEffectiveGroups(userId int, userGroup string) (map[string]string, er
 	return groups, nil
 }
 
-// GetUserBaseGroupsForEffectiveGroup returns persisted base groups that inherit the target group.
-func GetUserBaseGroupsForEffectiveGroup(groupName string) ([]string, error) {
-	baseGroups, err := model.GetDistinctUserBaseGroups()
+// GetUserGroupsForEffectiveGroup returns persisted user groups that inherit the target group.
+func GetUserGroupsForEffectiveGroup(groupName string) ([]string, error) {
+	userGroups, err := model.GetDistinctUserGroups()
 	if err != nil {
 		return nil, err
 	}
-	matched := make([]string, 0, len(baseGroups))
-	for _, baseGroup := range baseGroups {
-		if _, ok := GetUserUsableGroups(baseGroup)[groupName]; ok {
-			matched = append(matched, baseGroup)
+	matched := make([]string, 0, len(userGroups))
+	for _, userGroup := range userGroups {
+		if _, ok := GetUserUsableGroups(userGroup)[groupName]; ok {
+			matched = append(matched, userGroup)
 		}
 	}
 	return matched, nil

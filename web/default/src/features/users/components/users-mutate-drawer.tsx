@@ -31,7 +31,6 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
-import { GroupBadge } from '@/components/group-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -292,7 +291,7 @@ export function UsersMutateDrawer({
                             { value: '10', label: t('Admin') },
                           ]}
                           onValueChange={(value) =>
-                            value !== null && field.onChange(parseInt(value))
+                            value !== null && field.onChange(Number.parseInt(value))
                           }
                           value={String(field.value)}
                         >
@@ -372,7 +371,7 @@ export function UsersMutateDrawer({
                     name='group'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>{t('Base Group')}</FormLabel>
+                        <FormLabel>{t('Current User Group')}</FormLabel>
                         <Select
                           items={groups.map((group) => ({
                             value: group,
@@ -397,18 +396,15 @@ export function UsersMutateDrawer({
                           </SelectContent>
                         </Select>
                         <FormDescription>
-                          {t('Applies when no subscription upgrade is active.')}
+                          {groupSnapshot?.group_on_end && field.value !== groupSnapshot.group
+                            ? t('Takes effect immediately. Subscription activation and expiry can change this group later.')
+                            : t('Requests following the user group use this group immediately.')}
                         </FormDescription>
-                        {groupSnapshot?.current_group &&
-                          groupSnapshot.current_group !==
-                            groupSnapshot.group && (
-                            <div className='flex flex-wrap items-center gap-1.5 text-sm'>
-                              <span className='text-muted-foreground'>
-                                {t('Current User Group')}
-                              </span>
-                              <GroupBadge group={groupSnapshot.current_group} />
-                            </div>
-                          )}
+                        {groupSnapshot?.group_on_end && field.value === groupSnapshot.group && (
+                          <FormDescription>
+                            {t('Group on subscription expiry')}{' '}{groupSnapshot.group_on_end}
+                          </FormDescription>
+                        )}
                         <FormMessage />
                       </FormItem>
                     )}

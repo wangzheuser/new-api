@@ -44,8 +44,8 @@ type adminUserOverview struct {
 	Email                  string                          `json:"email"`
 	Role                   int                             `json:"role"`
 	Status                 int                             `json:"status"`
-	BaseGroup              string                          `json:"base_group"`
-	CurrentGroup           string                          `json:"current_group"`
+	Group                  string                          `json:"group"`
+	GroupOnEnd             string                          `json:"group_on_end"`
 	BenefitGroups          model.GroupNames                `json:"benefit_groups"`
 	EffectiveGroups        []string                        `json:"effective_groups"`
 	Quota                  int                             `json:"quota"`
@@ -68,11 +68,15 @@ func buildAdminUserOverview(user *model.User, subscriptions []model.Subscription
 		effectiveGroups = make([]string, 0)
 	}
 	grantedGroups := slices.Clone(manualGroups)
+	groupOnEnd := ""
 	for _, summary := range subscriptions {
 		if summary.Subscription == nil {
 			continue
 		}
 		subscription := summary.Subscription
+		if subscription.Status == "active" && subscription.StartTime <= now && subscription.EndTime > now && subscription.GroupOnEnd != "" {
+			groupOnEnd = subscription.GroupOnEnd
+		}
 		view := adminUserSubscriptionOverview{
 			Id:                  subscription.Id,
 			PlanId:              subscription.PlanId,
@@ -119,8 +123,8 @@ func buildAdminUserOverview(user *model.User, subscriptions []model.Subscription
 		Email:             user.Email,
 		Role:              user.Role,
 		Status:            user.Status,
-		BaseGroup:         user.Group,
-		CurrentGroup:      user.EffectiveBaseGroup(),
+		Group:             user.Group,
+		GroupOnEnd:        groupOnEnd,
 		BenefitGroups:     availableBenefitGroups(grantedGroups, effectiveGroups),
 		EffectiveGroups:   effectiveGroups,
 		Quota:             user.Quota,
@@ -186,7 +190,7 @@ func GetAdminUserOverview(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	effectiveGroupMap, err := service.GetUserEffectiveGroups(userId, user.EffectiveBaseGroup())
+	effectiveGroupMap, err := service.GetUserEffectiveGroups(userId, user.Group)
 	if err != nil {
 		common.ApiError(c, err)
 		return

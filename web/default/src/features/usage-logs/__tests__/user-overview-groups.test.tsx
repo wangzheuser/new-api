@@ -30,8 +30,8 @@ test('a subscription upgrade and personal benefits use separate labels in the us
   await i18n.init({ lng: 'en', resources: {} })
 
   const overview = {
-    base_group: 'fallback-group',
-    current_group: 'upgraded-group',
+    group: 'upgraded-group',
+    group_on_end: 'fallback-group',
     benefit_groups: ['personal-grant'],
   }
   const visible = renderToStaticMarkup(
@@ -41,10 +41,10 @@ test('a subscription upgrade and personal benefits use separate labels in the us
   )
   assert.match(
     visible,
-    /Current User Group.*upgraded-group.*Subscription Upgrade/
+    /Current User Group.*upgraded-group.*Group on subscription expiry.*fallback-group/
   )
   assert.match(visible, /Benefit Groups.*personal-grant/)
-  assert.doesNotMatch(visible, /fallback-group/)
+  assert.match(visible, /fallback-group/)
 
   const masked = renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
@@ -62,8 +62,8 @@ test('the user overview displays the account group and an empty state without pe
     <I18nextProvider i18n={i18n}>
       <UserOverviewGroupFields
         overview={{
-          base_group: 'default',
-          current_group: 'default',
+          group: 'default',
+          group_on_end: '',
           benefit_groups: [],
         }}
         sensitiveVisible
@@ -72,5 +72,5 @@ test('the user overview displays the account group and an empty state without pe
   )
   assert.match(html, /Current User Group.*>default</)
   assert.match(html, /Benefit Groups.*>None</)
-  assert.doesNotMatch(html, /Subscription Upgrade/)
+  assert.doesNotMatch(html, /Group on subscription expiry/)
 })

@@ -234,15 +234,15 @@ export function useUsersColumns(): ColumnDef<User>[] {
       header: t('Current User Group'),
       cell: ({ row }) => {
         const user = row.original
-        const group = user.current_group ?? user.group
+        const group = user.group
         return (
           <div className='flex min-w-0 flex-col items-start gap-0.5'>
             <BadgeCell>
               <GroupBadge group={group} />
             </BadgeCell>
-            {group !== user.group && (
+            {!!user.group_on_end && (
               <span className='text-muted-foreground text-xs'>
-                {t('Subscription Upgrade')}
+                {t('Group on subscription expiry')}{' '}{user.group_on_end}
               </span>
             )}
           </div>

@@ -356,10 +356,10 @@ type UserSubscription struct {
 	// API key access group snapshot from the plan.
 	GrantGroups GroupNames `json:"grant_groups" gorm:"type:text"`
 
-	UpgradeGroup  string `json:"upgrade_group" gorm:"type:varchar(64);default:''"`
-	PrevUserGroup string `json:"prev_user_group" gorm:"type:varchar(64);default:''"`
+	UpgradeGroup string `json:"upgrade_group" gorm:"type:varchar(64);default:''"`
+	GroupOnEnd   string `json:"group_on_end" gorm:"type:varchar(64);default:''"`
 
-	// Downgrade target group on expiry (snapshot from plan; empty = revert to PrevUserGroup)
+	// Downgrade policy captured from the plan; GroupOnEnd is the pending action.
 	DowngradeGroup string `json:"downgrade_group" gorm:"type:varchar(64);default:''"`
 
 	// Whether wallet fallback is allowed after this subscription's quota is exhausted (snapshot from plan)
@@ -575,33 +575,60 @@ func getUserGroupByIdTx(tx *gorm.DB, userId int) (string, error) {
 	return group, nil
 }
 
+// activateSubscriptionGroupTx joins a continuous round or starts one at actual activation.
+func activateSubscriptionGroupTx(tx *gorm.DB, sub *UserSubscription, now int64, preview bool) error {
+	if sub.UpgradeGroup == "" && sub.DowngradeGroup == "" {
+		return nil
+	}
+	var prior UserSubscription
+	query := tx.Where("user_id = ? AND id <> ? AND status IN ? AND start_time <= ? AND end_time >= ? AND upgrade_group = ? AND downgrade_group = ?",
+		sub.UserId, sub.Id, []string{"active", "expired"}, now, sub.StartTime, sub.UpgradeGroup, sub.DowngradeGroup).
+		Order("end_time desc, id desc").Limit(1).Find(&prior)
+	if query.Error != nil {
+		return query.Error
+	}
+	if query.RowsAffected > 0 {
+		sub.GroupOnEnd = prior.GroupOnEnd
+	} else {
+		current, err := getUserGroupByIdTx(tx, sub.UserId)
+		if err != nil {
+			return err
+		}
+		sub.GroupOnEnd = sub.DowngradeGroup
+		if sub.GroupOnEnd == "" {
+			sub.GroupOnEnd = current
+		}
+	}
+	// Apply the upgrade only when a subscription actually activates.
+	if sub.UpgradeGroup != "" && sub.GroupOnEnd != "" && !preview {
+		return tx.Model(&User{}).Where("id = ?", sub.UserId).Update("group", sub.UpgradeGroup).Error
+	}
+	return nil
+}
+
 func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now int64) (string, error) {
+	if sub.GroupOnEnd == "" {
+		return "", nil
+	}
 	var user User
 	if err := lockForUpdate(tx).First(&user, sub.UserId).Error; err != nil {
 		return "", err
 	}
-	var remaining UserSubscription
-	result := tx.Where("user_id = ? AND status = ? AND start_time <= ? AND end_time > ? AND id <> ? AND upgrade_group <> ''",
-		sub.UserId, "active", now, now, sub.Id).Order("end_time desc, id desc").Limit(1).Find(&remaining)
-	if result.Error != nil {
-		return "", result.Error
-	}
-	if result.RowsAffected > 0 || (sub.UpgradeGroup == "" && sub.DowngradeGroup == "") {
-		return "", nil
-	}
-	if sub.UpgradeGroup != "" && user.SubscriptionGroup != sub.UpgradeGroup {
-		return "", nil
-	}
-	updates := map[string]any{"subscription_group": ""}
-	target := user.Group
-	if sub.DowngradeGroup != "" && sub.PrevUserGroup == user.Group {
-		target = sub.DowngradeGroup
-		updates["group"] = target
-	}
-	if err := tx.Model(&user).Updates(updates).Error; err != nil {
+	var remaining int64
+	if err := tx.Model(&UserSubscription{}).Where("user_id = ? AND id <> ? AND status = ? AND start_time <= ? AND end_time > ? AND (upgrade_group <> '' OR downgrade_group <> '')",
+		sub.UserId, sub.Id, "active", now, now).Count(&remaining).Error; err != nil {
 		return "", err
 	}
-	return target, nil
+	if remaining > 0 {
+		return "", nil
+	}
+	if user.Group == sub.GroupOnEnd {
+		return "", nil
+	}
+	if err := tx.Model(&user).Update("group", sub.GroupOnEnd).Error; err != nil {
+		return "", err
+	}
+	return sub.GroupOnEnd, nil
 }
 
 // CreateUserSubscriptionFromPlanTx creates or merges one plan entitlement in the current transaction.
@@ -638,7 +665,6 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 	if err != nil {
 		return nil, err
 	}
-	now := time.Unix(nowUnix, 0)
 	upgradeGroup := strings.TrimSpace(plan.UpgradeGroup)
 	grantGroups := NormalizeGroupNames(plan.GrantGroups)
 	downgradeGroup := strings.TrimSpace(plan.DowngradeGroup)
@@ -688,10 +714,10 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 	if startUnix > nowUnix {
 		status = "scheduled"
 	}
-	if upgradeGroup != "" {
+	if upgradeGroup != "" || downgradeGroup != "" {
 		var conflicting UserSubscription
 		query := tx.Select("id", "upgrade_group", "downgrade_group").
-			Where("user_id = ? AND status IN ? AND start_time < ? AND end_time > ? AND upgrade_group <> ''",
+			Where("user_id = ? AND status IN ? AND start_time < ? AND end_time > ? AND (upgrade_group <> '' OR downgrade_group <> '')",
 				userId, []string{"active", "scheduled"}, endUnix, startUnix).
 			Where("upgrade_group <> ? OR downgrade_group <> ?", upgradeGroup, downgradeGroup).
 			Limit(1).Find(&conflicting)
@@ -699,43 +725,7 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 			return nil, query.Error
 		}
 		if query.RowsAffected > 0 {
-			return nil, fmt.Errorf("用户已有生效中的基础分组升级 %s 或冲突的排期", conflicting.UpgradeGroup)
-		}
-	}
-	prevGroup := ""
-	if renewalTarget != nil && renewalTarget.UpgradeGroup == upgradeGroup {
-		prevGroup = strings.TrimSpace(renewalTarget.PrevUserGroup)
-	}
-	if (upgradeGroup != "" || downgradeGroup != "") && status == "active" {
-		var activeUpgrade UserSubscription
-		activeQuery := tx.Select("id", "upgrade_group", "prev_user_group").
-			Where("user_id = ? AND status = ? AND start_time <= ? AND end_time > ? AND upgrade_group <> ''",
-				userId, "active", now.Unix(), now.Unix()).
-			Order("start_time asc, id asc").
-			Limit(1).
-			Find(&activeUpgrade)
-		if activeQuery.Error != nil {
-			return nil, activeQuery.Error
-		}
-		if activeQuery.RowsAffected > 0 {
-			if upgradeGroup != "" && activeUpgrade.UpgradeGroup != upgradeGroup {
-				return nil, fmt.Errorf("用户已有生效中的基础分组升级 %s", activeUpgrade.UpgradeGroup)
-			}
-			// Parallel subscriptions for the same upgrade group share the original base snapshot.
-			prevGroup = strings.TrimSpace(activeUpgrade.PrevUserGroup)
-		}
-		currentGroup, err := getUserGroupByIdTx(tx, userId)
-		if err != nil {
-			return nil, err
-		}
-		if prevGroup == "" {
-			prevGroup = currentGroup
-		}
-		if upgradeGroup != "" && !options.Preview {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("subscription_group", upgradeGroup).Error; err != nil {
-				return nil, err
-			}
+			return nil, fmt.Errorf("用户已有生效中的分组升级 %s 或冲突的排期", conflicting.UpgradeGroup)
 		}
 	}
 	allowWalletOverflow := true
@@ -759,11 +749,15 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		QuotaResetCustomSeconds: plan.QuotaResetCustomSeconds,
 		GrantGroups:             grantGroups,
 		UpgradeGroup:            upgradeGroup,
-		PrevUserGroup:           prevGroup,
 		DowngradeGroup:          downgradeGroup,
 		AllowWalletOverflow:     allowWalletOverflow,
 		CreatedAt:               common.GetTimestamp(),
 		UpdatedAt:               common.GetTimestamp(),
+	}
+	if status == "active" {
+		if err := activateSubscriptionGroupTx(tx, sub, nowUnix, options.Preview); err != nil {
+			return nil, err
+		}
 	}
 	if applyMode != SubscriptionRepeatPurchaseIndependent {
 		result, err := mergeRepeatedUserSubscriptionTx(tx, plan, sub, applyMode, options)
@@ -799,8 +793,6 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		PlanTitle:      plan.Title,
 		Quantity:       quantity,
 	}
-	result.PrevUserGroup = sub.PrevUserGroup
-	result.Params = map[string]any{"group": sub.UpgradeGroup}
 	return result, nil
 }
 
@@ -893,7 +885,7 @@ func FulfillPaidSubscriptionOrder(tradeNo string) error {
 		if err != nil {
 			return err
 		}
-		if applyResult != nil && applyResult.Subscription != nil && applyResult.Subscription.PrevUserGroup != "" {
+		if applyResult != nil && applyResult.Subscription != nil && applyResult.Subscription.GroupOnEnd != "" {
 			upgradeGroup = strings.TrimSpace(applyResult.Subscription.UpgradeGroup)
 		}
 		if err := upsertSubscriptionTopUpTx(tx, &order); err != nil {
@@ -1116,7 +1108,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		logPlanTitle = plan.Title
 		logMoney = plan.PriceAmount
 		chargedQuota = requiredQuota
-		if applyResult != nil && applyResult.Subscription != nil && applyResult.Subscription.PrevUserGroup != "" {
+		if applyResult != nil && applyResult.Subscription != nil && applyResult.Subscription.GroupOnEnd != "" {
 			upgradeGroup = strings.TrimSpace(applyResult.Subscription.UpgradeGroup)
 		}
 		return nil
@@ -1480,25 +1472,18 @@ func AdminUpdateUserSubscription(userSubscriptionId int, update UserSubscription
 			result.GroupChanged = target
 		} else if previousStatus != "active" && sub.Status == "active" && (sub.UpgradeGroup != "" || sub.DowngradeGroup != "") {
 			var conflict int64
-			if sub.UpgradeGroup != "" {
-				if err := tx.Model(&UserSubscription{}).
-					Where("user_id = ? AND id <> ? AND status = ? AND start_time <= ? AND end_time > ? AND upgrade_group <> '' AND upgrade_group <> ?",
-						sub.UserId, sub.Id, "active", now, now, sub.UpgradeGroup).Count(&conflict).Error; err != nil {
-					return err
-				}
-				if conflict > 0 {
-					return errors.New("another subscription has a different active upgrade group")
-				}
-			}
-			currentGroup, err := getUserGroupByIdTx(tx, sub.UserId)
-			if err != nil {
+			if err := tx.Model(&UserSubscription{}).Where("user_id = ? AND id <> ? AND status IN ? AND start_time < ? AND end_time > ? AND (upgrade_group <> '' OR downgrade_group <> '') AND (upgrade_group <> ? OR downgrade_group <> ?)",
+				sub.UserId, sub.Id, []string{"active", "scheduled"}, sub.EndTime, sub.StartTime, sub.UpgradeGroup, sub.DowngradeGroup).Count(&conflict).Error; err != nil {
 				return err
 			}
-			sub.PrevUserGroup = currentGroup
-			if sub.UpgradeGroup != "" {
-				if err := tx.Model(&User{}).Where("id = ?", sub.UserId).Update("subscription_group", sub.UpgradeGroup).Error; err != nil {
-					return err
-				}
+			if conflict > 0 {
+				return errors.New("another subscription has a different active upgrade group")
+			}
+
+			if err := activateSubscriptionGroupTx(tx, &sub, now, false); err != nil {
+				return err
+			}
+			if sub.GroupOnEnd != "" {
 				result.GroupChanged = sub.UpgradeGroup
 			}
 		}
@@ -1538,9 +1523,9 @@ func AdminInvalidateUserSubscription(userSubscriptionId int) (*common.Message, e
 		if sub.Status == "archived" || sub.Status == "cancelled" {
 			return nil
 		}
-		wasActive := sub.Status == "active" && sub.StartTime <= now && now < sub.EndTime
+		wasActive := sub.Status == "active" && sub.StartTime <= now
 		updates := map[string]any{"status": "cancelled"}
-		if wasActive {
+		if wasActive && sub.EndTime > now {
 			updates["end_time"] = now
 		}
 		if err := tx.Model(&sub).Updates(updates).Error; err != nil {
@@ -1588,7 +1573,7 @@ func AdminDeleteUserSubscription(userSubscriptionId int) (*common.Message, error
 		}
 		userId = sub.UserId
 		target := ""
-		if sub.Status == "active" && sub.StartTime <= now && now < sub.EndTime {
+		if sub.Status == "active" && sub.StartTime <= now {
 			target, err = downgradeUserGroupForSubscriptionTx(tx, &sub, now)
 		}
 		if err != nil {
@@ -1764,18 +1749,6 @@ func reconcileDueSubscriptionsForUser(userId int, now int64) (int, int, string, 
 			Find(&dueActivations).Error; err != nil {
 			return err
 		}
-		if len(dueActivations) > 0 {
-			result := tx.Model(&UserSubscription{}).
-				Where("user_id = ? AND status = ? AND start_time <= ? AND end_time > ?", userId, "scheduled", now, now).
-				Updates(map[string]interface{}{
-					"status":     "active",
-					"updated_at": common.GetTimestamp(),
-				})
-			if result.Error != nil {
-				return result.Error
-			}
-			activatedCount = int(result.RowsAffected)
-		}
 
 		missed := tx.Model(&UserSubscription{}).
 			Where("user_id = ? AND status = ? AND end_time > 0 AND end_time <= ?", userId, "scheduled", now).
@@ -1811,42 +1784,50 @@ func reconcileDueSubscriptionsForUser(userId int, now int64) (int, int, string, 
 			return nil
 		}
 
-		currentGroup, err := getUserGroupByIdTx(tx, userId)
-		if err != nil {
-			return err
-		}
-
+		// Continuous renewals inherit the ending round before its one-time downgrade.
 		for _, activation := range dueActivations {
-			if activation.UpgradeGroup == "" && activation.DowngradeGroup == "" {
-				continue
-			}
-			if activation.PrevUserGroup == "" {
-				if err := tx.Model(&activation).Update("prev_user_group", currentGroup).Error; err != nil {
-					return err
+			continuous := false
+			for _, ending := range dueTransitions {
+				if ending.EndTime == activation.StartTime && ending.UpgradeGroup == activation.UpgradeGroup && ending.DowngradeGroup == activation.DowngradeGroup {
+					continuous = true
+					break
 				}
 			}
-		}
-
-		var activeSubscription UserSubscription
-		activeQuery := tx.Select("id", "upgrade_group").
-			Where("user_id = ? AND status = ? AND start_time <= ? AND end_time > ? AND upgrade_group <> ''",
-				userId, "active", now, now).Order("start_time asc, id asc").Limit(1).Find(&activeSubscription)
-		if activeQuery.Error != nil {
-			return activeQuery.Error
-		}
-		if activeQuery.RowsAffected > 0 {
-			if err := tx.Model(&User{}).Where("id = ?", userId).Update("subscription_group", activeSubscription.UpgradeGroup).Error; err != nil {
+			if !continuous && len(dueTransitions) > 0 {
+				target, err := downgradeUserGroupForSubscriptionTx(tx, &dueTransitions[0], now)
+				if err != nil {
+					return err
+				}
+				if target != "" {
+					groupChanged = target
+				}
+			}
+			if err := activateSubscriptionGroupTx(tx, &activation, now, false); err != nil {
 				return err
 			}
-			groupChanged = activeSubscription.UpgradeGroup
-			return nil
+			if err := tx.Model(&activation).Updates(map[string]any{"status": "active", "group_on_end": activation.GroupOnEnd}).Error; err != nil {
+				return err
+			}
+			activatedCount++
+			if activation.UpgradeGroup != "" && activation.GroupOnEnd != "" {
+				groupChanged = activation.UpgradeGroup
+			}
 		}
+
 		if len(dueTransitions) > 0 {
-			groupChanged, err = downgradeUserGroupForSubscriptionTx(tx, &dueTransitions[0], now)
+			var ending UserSubscription
+			if err := tx.First(&ending, dueTransitions[0].Id).Error; err != nil {
+				return err
+			}
+			target, err := downgradeUserGroupForSubscriptionTx(tx, &ending, now)
 			if err != nil {
 				return err
 			}
+			if target != "" {
+				groupChanged = target
+			}
 		}
+
 		return nil
 	})
 	if err != nil {
@@ -1874,14 +1855,9 @@ func ReconcileDueUserSubscriptions(userId int) error {
 		Limit(1).
 		Find(&subscription)
 	if query.Error != nil {
-		// Test fixtures and pre-subscription installations may not have this
-		// table yet; treat that state as no due work.
-		message := strings.ToLower(query.Error.Error())
-		if strings.Contains(message, "no such table") || strings.Contains(message, "doesn't exist") || strings.Contains(message, "does not exist") {
-			return nil
-		}
 		return query.Error
 	}
+
 	if query.RowsAffected == 0 {
 		return nil
 	}

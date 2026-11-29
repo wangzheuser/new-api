@@ -54,13 +54,12 @@ func TestSubscriptionGroupTransitionsPreserveAuthVersionAndSessions(t *testing.T
 
 	subscription, err := CreateUserSubscriptionFromPlanTx(DB, user.Id, plan, SubscriptionApplyOptions{Source: "test"})
 	require.NoError(t, err)
-	require.Equal(t, "default", subscription.PrevUserGroup)
+	require.Equal(t, "default", subscription.Subscription.GroupOnEnd)
 	require.NoError(t, RefreshUserGroupCache(user.Id))
 
 	var updated User
 	require.NoError(t, DB.First(&updated, user.Id).Error)
-	assert.Equal(t, "default", updated.Group)
-	assert.Equal(t, "pro", updated.EffectiveBaseGroup())
+	assert.Equal(t, "pro", updated.Group)
 	assert.EqualValues(t, 1, updated.AuthVersion)
 	var session UserSession
 	require.NoError(t, DB.First(&session, "sid = ?", "subscription-auth-session").Error)
@@ -140,12 +139,10 @@ func TestSubscriptionGroupCacheRefreshFailureDoesNotChangeCommittedResult(t *tes
 	message, err := AdminBindSubscription(user.Id, plan.Id, SubscriptionApplyModePlanDefault)
 	require.NoError(t, err)
 	require.NotNil(t, message)
-	assert.Equal(t, "pro", message.Params["group"])
 
 	var updated User
 	require.NoError(t, DB.First(&updated, user.Id).Error)
-	assert.Equal(t, "default", updated.Group)
-	assert.Equal(t, "pro", updated.EffectiveBaseGroup())
+	assert.Equal(t, "pro", updated.Group)
 	assert.EqualValues(t, 1, updated.AuthVersion)
 	var subscription UserSubscription
 	require.NoError(t, DB.Where("user_id = ?", user.Id).First(&subscription).Error)

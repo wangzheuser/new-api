@@ -504,8 +504,8 @@ export interface AdminUserOverview {
   email: string
   role: number
   status: number
-  base_group: string
-  current_group?: string
+  group: string
+  group_on_end: string
   benefit_groups?: string[]
   effective_groups: string[]
   quota: number

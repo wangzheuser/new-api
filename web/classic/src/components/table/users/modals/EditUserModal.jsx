@@ -359,6 +359,7 @@ const EditUserModal = (props) => {
                       <Col span={24}>
                         <Form.Select
                           field='group'
+                          extraText={t('Takes effect immediately. Subscription activation and expiry can change this group later.')}
                           label={t('分组')}
                           placeholder={t('请选择分组')}
                           optionList={groupOptions}

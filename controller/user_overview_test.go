@@ -20,8 +20,8 @@ func TestBuildAdminUserOverviewClassifiesAndSanitizesSubscriptions(t *testing.T)
 		Email:             "reader@example.com",
 		Role:              1,
 		Status:            1,
-		Group:             "default",
-		SubscriptionGroup: "vip",
+		Group:             "vip",
+
 		Quota:             1000,
 		UsedQuota:         250,
 		RequestCount:      12,
@@ -57,7 +57,7 @@ func TestBuildAdminUserOverviewClassifiesAndSanitizesSubscriptions(t *testing.T)
 	encoded, err := common.Marshal(overview)
 	require.NoError(t, err)
 	response := string(encoded)
-	assert.Contains(t, response, `"current_group":"vip"`)
+	assert.Contains(t, response, `"group":"vip"`)
 	assert.NotContains(t, response, "secret-password")
 	assert.NotContains(t, response, "cus_private")
 	assert.NotContains(t, response, "setting")
@@ -69,7 +69,7 @@ func TestBuildAdminUserOverviewReturnsStableDefaults(t *testing.T) {
 	overview := buildAdminUserOverview(&model.User{Id: 1, Group: "default"}, nil, nil, []string{"default", "public"}, nil, 100)
 
 	assert.Equal(t, "subscription_first", overview.BillingPreference)
-	assert.Equal(t, "default", overview.CurrentGroup)
+	assert.Equal(t, "default", overview.Group)
 	assert.Equal(t, model.GroupNames{}, overview.BenefitGroups)
 	assert.NotNil(t, overview.ActiveSubscriptions)
 	assert.NotNil(t, overview.ScheduledSubscriptions)

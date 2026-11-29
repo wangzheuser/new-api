@@ -47,7 +47,7 @@ export const userSchema = z.object({
   used_quota: z.number(),
   request_count: z.number(),
   group: z.string(),
-  current_group: z.string().optional(),
+  group_on_end: z.string().optional(),
   aff_code: z.string().optional(),
   aff_count: z.number().optional(),
   aff_quota: z.number().optional(),
@@ -165,8 +165,8 @@ export interface SubscriptionGroupGrant {
 
 export interface UserGroupGrantData {
   revision: string
-  current_group: string
-  base_group: string
+  group: string
+  group_on_end: string
   system_groups: string[]
   manual_grants: UserGroupGrant[]
   subscription_grants: SubscriptionGroupGrant[]

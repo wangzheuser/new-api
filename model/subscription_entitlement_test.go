@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSubscriptionEntitlementGrantDoesNotChangeBaseGroup verifies the complete admin grant lifecycle.
-func TestSubscriptionEntitlementGrantDoesNotChangeBaseGroup(t *testing.T) {
+// TestSubscriptionEntitlementGrantDoesNotChangeGroup verifies the complete admin grant lifecycle.
+func TestSubscriptionEntitlementGrantDoesNotChangeGroup(t *testing.T) {
 	truncateTables(t)
 	user := &User{Id: 7101, Username: "entitlement_user", Status: common.UserStatusEnabled, Group: "国模"}
 	require.NoError(t, DB.Create(user).Error)

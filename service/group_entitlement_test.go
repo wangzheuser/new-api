@@ -83,8 +83,8 @@ func TestUserEffectiveGroupsRejectsRetiredEntitlementGroup(t *testing.T) {
 	assert.False(t, allowed)
 }
 
-// TestGetUserBaseGroupsForEffectiveGroupUsesSpecialRules verifies inherited additions and removals.
-func TestGetUserBaseGroupsForEffectiveGroupUsesSpecialRules(t *testing.T) {
+// TestGetUserGroupsForEffectiveGroupUsesSpecialRules verifies inherited additions and removals.
+func TestGetUserGroupsForEffectiveGroupUsesSpecialRules(t *testing.T) {
 	truncate(t)
 	previousGroups := setting.UserUsableGroups2JSONString()
 	specialGroups := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup
@@ -104,11 +104,11 @@ func TestGetUserBaseGroupsForEffectiveGroupUsesSpecialRules(t *testing.T) {
 		{Id: 7352, Username: "shared-user", Group: "shared", AffCode: "group-shared"},
 	}).Error)
 
-	sharedBaseGroups, err := GetUserBaseGroupsForEffectiveGroup("shared")
+	sharedBaseGroups, err := GetUserGroupsForEffectiveGroup("shared")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"beta", "shared"}, sharedBaseGroups)
 
-	plusBaseGroups, err := GetUserBaseGroupsForEffectiveGroup("plus")
+	plusBaseGroups, err := GetUserGroupsForEffectiveGroup("plus")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"alpha"}, plusBaseGroups)
 }

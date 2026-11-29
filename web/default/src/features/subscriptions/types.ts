@@ -89,6 +89,7 @@ export const userSubscriptionSchema = z.object({
   grant_groups: z.array(z.string()).optional().default([]),
   upgrade_group: z.string().optional(),
   downgrade_group: z.string().optional(),
+  group_on_end: z.string().optional(),
   next_reset_time: z.number().optional(),
   allow_wallet_overflow: z.boolean().optional(),
 })

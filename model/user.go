@@ -77,56 +77,50 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
-	Id                   int                        `json:"id"`
-	Username             string                     `json:"username" gorm:"unique;index" validate:"max=20"`
-	Password             string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
-	HasPassword          bool                       `json:"-" gorm:"-:all"`
-	OriginalPassword     string                     `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
-	DisplayName          string                     `json:"display_name" gorm:"index" validate:"max=20"`
-	Role                 int                        `json:"role" gorm:"type:int;default:1"`   // admin, common
-	Status               int                        `json:"status" gorm:"type:int;default:1"` // enabled, disabled
-	Email                string                     `json:"email" gorm:"index" validate:"max=50"`
-	GitHubId             string                     `json:"github_id" gorm:"column:github_id;index"`
-	DiscordId            string                     `json:"discord_id" gorm:"column:discord_id;index"`
-	OidcId               string                     `json:"oidc_id" gorm:"column:oidc_id;index"`
-	WeChatId             string                     `json:"wechat_id" gorm:"column:wechat_id;index"`
-	TelegramId           string                     `json:"telegram_id" gorm:"column:telegram_id;index"`
-	VerificationCode     string                     `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!
-	RegistrationCode     string                     `json:"registration_code" gorm:"-:all"`                         // registration access code, never persisted on users
-	AccessToken          *string                    `json:"-" gorm:"type:char(32);column:access_token;uniqueIndex"` // this token is for system management
-	AccessTokenCreatedAt *int64                     `json:"-" gorm:"type:bigint;column:access_token_created_at"`
-	Quota                int                        `json:"quota" gorm:"type:int;default:0"`
-	UsedQuota            int                        `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
-	RequestCount         int                        `json:"request_count" gorm:"type:int;default:0;"`               // request number
-	Group                string                     `json:"group" gorm:"type:varchar(64);default:'default'"`
-	SubscriptionGroup    string                     `json:"-" gorm:"type:varchar(64);not null;default:''"`
-	AffCode              string                     `json:"aff_code" gorm:"type:varchar(32);column:aff_code;uniqueIndex"`
-	AffCount             int                        `json:"aff_count" gorm:"type:int;default:0;column:aff_count"`
-	AffQuota             int                        `json:"aff_quota" gorm:"type:int;default:0;column:aff_quota"`           // 邀请剩余额度
-	AffHistoryQuota      int                        `json:"aff_history_quota" gorm:"type:int;default:0;column:aff_history"` // 邀请历史额度
-	InviterId            int                        `json:"inviter_id" gorm:"type:int;column:inviter_id;index"`
-	DeletedAt            gorm.DeletedAt             `gorm:"index"`
-	LinuxDOId            string                     `json:"linux_do_id" gorm:"column:linux_do_id;index"`
-	Setting              string                     `json:"setting" gorm:"type:text;column:setting"`
-	Remark               string                     `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
-	StripeCustomer       string                     `json:"stripe_customer" gorm:"type:varchar(64);column:stripe_customer;index"`
-	CreatedAt            int64                      `json:"created_at" gorm:"autoCreateTime;column:created_at"`
-	LastLoginAt          int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
-	AuthVersion          int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
-	AdminPermissions     map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
-}
+	Id                   int     `json:"id"`
+	Username             string  `json:"username" gorm:"unique;index" validate:"max=20"`
+	Password             string  `json:"password" gorm:"not null;" validate:"min=8,max=128"`
+	HasPassword          bool    `json:"-" gorm:"-:all"`
+	OriginalPassword     string  `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
+	DisplayName          string  `json:"display_name" gorm:"index" validate:"max=20"`
+	Role                 int     `json:"role" gorm:"type:int;default:1"`   // admin, common
+	Status               int     `json:"status" gorm:"type:int;default:1"` // enabled, disabled
+	Email                string  `json:"email" gorm:"index" validate:"max=50"`
+	GitHubId             string  `json:"github_id" gorm:"column:github_id;index"`
+	DiscordId            string  `json:"discord_id" gorm:"column:discord_id;index"`
+	OidcId               string  `json:"oidc_id" gorm:"column:oidc_id;index"`
+	WeChatId             string  `json:"wechat_id" gorm:"column:wechat_id;index"`
+	TelegramId           string  `json:"telegram_id" gorm:"column:telegram_id;index"`
+	VerificationCode     string  `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!
+	RegistrationCode     string  `json:"registration_code" gorm:"-:all"`                         // registration access code, never persisted on users
+	AccessToken          *string `json:"-" gorm:"type:char(32);column:access_token;uniqueIndex"` // this token is for system management
+	AccessTokenCreatedAt *int64  `json:"-" gorm:"type:bigint;column:access_token_created_at"`
+	Quota                int     `json:"quota" gorm:"type:int;default:0"`
+	UsedQuota            int     `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
+	RequestCount         int     `json:"request_count" gorm:"type:int;default:0;"`               // request number
+	Group                string  `json:"group" gorm:"type:varchar(64);default:'default'"`
 
-func (user *User) EffectiveBaseGroup() string {
-	if user.SubscriptionGroup != "" {
-		return user.SubscriptionGroup
-	}
-	return user.Group
+	AffCode          string                     `json:"aff_code" gorm:"type:varchar(32);column:aff_code;uniqueIndex"`
+	AffCount         int                        `json:"aff_count" gorm:"type:int;default:0;column:aff_count"`
+	AffQuota         int                        `json:"aff_quota" gorm:"type:int;default:0;column:aff_quota"`           // 邀请剩余额度
+	AffHistoryQuota  int                        `json:"aff_history_quota" gorm:"type:int;default:0;column:aff_history"` // 邀请历史额度
+	InviterId        int                        `json:"inviter_id" gorm:"type:int;column:inviter_id;index"`
+	DeletedAt        gorm.DeletedAt             `gorm:"index"`
+	LinuxDOId        string                     `json:"linux_do_id" gorm:"column:linux_do_id;index"`
+	Setting          string                     `json:"setting" gorm:"type:text;column:setting"`
+	Remark           string                     `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
+	StripeCustomer   string                     `json:"stripe_customer" gorm:"type:varchar(64);column:stripe_customer;index"`
+	CreatedAt        int64                      `json:"created_at" gorm:"autoCreateTime;column:created_at"`
+	LastLoginAt      int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
+	AuthVersion      int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
+	GroupOnEnd       string                     `json:"group_on_end,omitempty" gorm:"-:all"`
+	AdminPermissions map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
 	cache := &UserBase{
 		Id:          user.Id,
-		Group:       user.EffectiveBaseGroup(),
+		Group:       user.Group,
 		Quota:       user.Quota,
 		Status:      user.Status,
 		Role:        user.Role,
@@ -446,20 +440,20 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 
 // UserSearchFilters contains the server-side filters supported by the user list.
 type UserSearchFilters struct {
-	Keyword             string
-	BaseGroup           string
-	EffectiveGroup      string
-	EffectiveBaseGroups []string
-	Role                *int
-	Status              *int
-	ActiveSubscription  *bool
-	SubscriptionPlanId  *int
+	Keyword            string
+	Group              string
+	EffectiveGroup     string
+	CurrentGroups      []string
+	Role               *int
+	Status             *int
+	ActiveSubscription *bool
+	SubscriptionPlanId *int
 }
 
-// GetDistinctUserBaseGroups returns all persisted base groups, including soft-deleted users.
-func GetDistinctUserBaseGroups() ([]string, error) {
+// GetDistinctUserGroups returns all persisted current groups, including soft-deleted users.
+func GetDistinctUserGroups() ([]string, error) {
 	groups := make([]string, 0)
-	err := DB.Unscoped().Model(&User{}).Distinct("COALESCE(NULLIF(subscription_group, ''), "+commonGroupCol+")").Pluck("COALESCE(NULLIF(subscription_group, ''), "+commonGroupCol+")", &groups).Error
+	err := DB.Unscoped().Model(&User{}).Distinct(commonGroupCol).Pluck(commonGroupCol, &groups).Error
 	return groups, err
 }
 
@@ -495,7 +489,7 @@ func SearchUsers(first any, args ...any) ([]*User, int64, error) {
 			return nil, 0, errors.New("missing search arguments")
 		}
 		filters.Keyword = value
-		filters.BaseGroup, _ = args[0].(string)
+		filters.Group, _ = args[0].(string)
 		if args[1] != nil {
 			filters.Role, _ = args[1].(*int)
 		}
@@ -550,8 +544,8 @@ func SearchUsers(first any, args ...any) ([]*User, int64, error) {
 	}
 
 	query = query.Where("("+likeCondition+")", likeArgs...)
-	if filters.BaseGroup != "" {
-		query = query.Where(commonGroupCol+" = ?", filters.BaseGroup)
+	if filters.Group != "" {
+		query = query.Where(commonGroupCol+" = ?", filters.Group)
 	}
 	if filters.Role != nil {
 		query = query.Where("role = ?", *filters.Role)
@@ -587,8 +581,8 @@ func SearchUsers(first any, args ...any) ([]*User, int64, error) {
 
 		effectiveGroupCondition := tx.Where("id IN (?)", manualGrantUsers).
 			Or("id IN (?)", subscriptionGrantUsers)
-		if len(filters.EffectiveBaseGroups) > 0 {
-			effectiveGroupCondition = effectiveGroupCondition.Or("COALESCE(NULLIF(subscription_group, ''), "+commonGroupCol+") IN ?", filters.EffectiveBaseGroups)
+		if len(filters.CurrentGroups) > 0 {
+			effectiveGroupCondition = effectiveGroupCondition.Or(commonGroupCol+" IN ?", filters.CurrentGroups)
 		}
 		query = query.Where(effectiveGroupCondition)
 	}
@@ -946,7 +940,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 	}
 	newUser := *user
 	current := User{}
-	if err = tx.First(&current, user.Id).Error; err != nil {
+	if err = lockForUpdate(tx).First(&current, user.Id).Error; err != nil {
 		return err
 	}
 	// Updates(struct) ignores zero values. Match that behavior when deciding
@@ -1002,7 +996,7 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	}
 
 	current := User{}
-	if err = tx.First(&current, user.Id).Error; err != nil {
+	if err = lockForUpdate(tx).First(&current, user.Id).Error; err != nil {
 		return err
 	}
 	authChanged := (updatePassword && current.Password != newUser.Password) || current.Group != newUser.Group
@@ -1406,12 +1400,12 @@ func GetUserGroup(id int, fromDB bool) (group string, err error) {
 	}
 	fromDB = true
 	var user User
-	err = DB.Where("id = ?", id).Select(commonGroupCol, "subscription_group").Find(&user).Error
+	err = DB.Where("id = ?", id).Select(commonGroupCol).Find(&user).Error
 	if err != nil {
 		return "", err
 	}
 
-	return user.EffectiveBaseGroup(), nil
+	return user.Group, nil
 }
 
 // GetUserSetting gets setting from Redis first, falls back to DB if needed
@@ -1655,4 +1649,26 @@ func RootUserExists() bool {
 		return false
 	}
 	return true
+}
+
+// LoadUserGroupSchedules attaches active end-of-round actions for administrator views.
+func LoadUserGroupSchedules(users []*User) error {
+	ids := make([]int, 0, len(users))
+	byID := make(map[int]*User, len(users))
+	for _, user := range users {
+		ids = append(ids, user.Id)
+		byID[user.Id] = user
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var schedules []UserSubscription
+	now := GetDBTimestamp()
+	if err := DB.Select("user_id", "group_on_end").Where("user_id IN ? AND status = ? AND start_time <= ? AND end_time > ? AND group_on_end <> ''", ids, "active", now, now).Find(&schedules).Error; err != nil {
+		return err
+	}
+	for _, sub := range schedules {
+		byID[sub.UserId].GroupOnEnd = sub.GroupOnEnd
+	}
+	return nil
 }

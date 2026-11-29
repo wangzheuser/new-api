@@ -118,12 +118,12 @@ function BenefitGroups(props: { groups: string[]; sensitiveVisible: boolean }) {
 export function UserOverviewGroupFields(props: {
   overview: Pick<
     AdminUserOverview,
-    'base_group' | 'current_group' | 'benefit_groups'
+    'group' | 'group_on_end' | 'benefit_groups'
   >
   sensitiveVisible: boolean
 }) {
   const { t } = useTranslation()
-  const currentGroup = props.overview.current_group || props.overview.base_group
+  const currentGroup = props.overview.group
   return (
     <>
       <InfoItem
@@ -134,9 +134,9 @@ export function UserOverviewGroupFields(props: {
               groups={currentGroup ? [currentGroup] : []}
               sensitiveVisible={props.sensitiveVisible}
             />
-            {currentGroup !== props.overview.base_group && (
+            {!!props.overview.group_on_end && (
               <p className='text-muted-foreground text-xs'>
-                {t('Subscription Upgrade')}
+                {t('Group on subscription expiry')}{' '}{props.sensitiveVisible ? props.overview.group_on_end : '••••'}
               </p>
             )}
           </div>

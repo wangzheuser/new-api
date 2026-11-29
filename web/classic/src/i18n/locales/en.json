@@ -3992,6 +3992,9 @@
     "12h缓存创建价格": "Cache create (12h) price",
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Cache create (12h) price: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Cache write (12 hours)",
-    "缓存创建价格（12小时）": "Cache create price (12 hours)"
+    "缓存创建价格（12小时）": "Cache create price (12 hours)",
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Takes effect immediately. Subscription activation and expiry can change this group later.",
+    "Requests following the user group use this group immediately.": "Requests following the user group use this group immediately.",
+    "Group on subscription expiry": "Group on subscription expiry"
   }
 }

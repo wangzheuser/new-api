@@ -20,7 +20,7 @@ func TestAdminUpdateUserSubscriptionRestoresExpiredSubscription(t *testing.T) {
 	sub := &UserSubscription{
 		Id: 9703, UserId: user.Id, PlanId: plan.Id, Status: "expired", StartTime: now - 7200,
 		EndTime: now - 3600, AmountTotal: 1000, AmountUsed: 800, UpgradeGroup: "vip",
-		PrevUserGroup: "legacy", NextResetTime: 0, QuotaResetPeriod: SubscriptionResetDaily,
+		GroupOnEnd: "legacy", NextResetTime: 0, QuotaResetPeriod: SubscriptionResetDaily,
 	}
 	require.NoError(t, DB.Create(user).Error)
 	require.NoError(t, DB.Create(plan).Error)
@@ -39,7 +39,7 @@ func TestAdminUpdateUserSubscriptionRestoresExpiredSubscription(t *testing.T) {
 	assert.Equal(t, "active", result.Subscription.Status)
 	assert.Equal(t, amountUsed, result.Subscription.AmountUsed)
 	assert.Equal(t, amountTotal, result.Subscription.AmountTotal)
-	assert.Equal(t, "default", result.Subscription.PrevUserGroup)
+	assert.Equal(t, "default", result.Subscription.GroupOnEnd)
 	assert.Equal(t, "vip", result.GroupChanged)
 	assert.Greater(t, result.Subscription.NextResetTime, now)
 	assert.LessOrEqual(t, result.Subscription.NextResetTime, endTime)
@@ -53,11 +53,11 @@ func TestAdminUpdateUserSubscriptionRestoresExpiredSubscription(t *testing.T) {
 func TestAdminUpdateUserSubscriptionExpiresImmediately(t *testing.T) {
 	truncateTables(t)
 	now := GetDBTimestamp()
-	user := &User{Id: 9711, Username: "expire_sub", Status: common.UserStatusEnabled, Group: "default", SubscriptionGroup: "vip"}
+	user := &User{Id: 9711, Username: "expire_sub", Status: common.UserStatusEnabled, Group: "vip"}
 	plan := &SubscriptionPlan{Id: 9712, Title: "Pro", Currency: "USD", DurationUnit: SubscriptionDurationMonth, DurationValue: 1}
 	sub := &UserSubscription{
 		Id: 9713, UserId: user.Id, PlanId: plan.Id, Status: "active", StartTime: now - 3600,
-		EndTime: now + 3600, AmountTotal: 1000, AmountUsed: 100, UpgradeGroup: "vip", PrevUserGroup: "default",
+		EndTime: now + 3600, AmountTotal: 1000, AmountUsed: 100, UpgradeGroup: "vip", GroupOnEnd: "default",
 	}
 	require.NoError(t, DB.Create(user).Error)
 	require.NoError(t, DB.Create(plan).Error)

@@ -715,16 +715,16 @@ PRIMARY KEY (` + "`id`" + `)
 func checkSubscriptionSchema(db *gorm.DB) error {
 	m := db.Migrator()
 	if m.HasTable("subscription_orders") && (!m.HasColumn("subscription_orders", "paid_at") || !m.HasColumn("subscription_orders", "terms")) {
-		return errors.New("subscription orders require scripts/migrate-subscription-groups before startup")
+		return errors.New("subscription orders require the source release migration before scripts/migrate-current-user-group")
 	}
-	if m.HasTable("user_subscriptions") && !m.HasColumn("users", "subscription_group") {
-		return errors.New("user subscription groups require scripts/migrate-subscription-groups before startup")
+	if m.HasTable("user_subscriptions") && (m.HasColumn("users", "subscription_group") || !m.HasColumn("user_subscriptions", "group_on_end")) {
+		return errors.New("user groups require scripts/migrate-current-user-group before startup")
 	}
 	for _, table := range []string{"subscription_plans", "user_subscriptions"} {
 		m := db.Migrator()
 		if m.HasTable(table) && (!m.HasColumn(table, "quota_scope") || m.HasColumn(table, "entitlement_group") ||
 			(table == "user_subscriptions" && !m.HasColumn(table, "quota_reset_period"))) {
-			return errors.New("subscription schema requires scripts/migrate-subscription-groups before startup")
+			return errors.New("subscription schema requires the source release migration before scripts/migrate-current-user-group")
 		}
 	}
 	return nil

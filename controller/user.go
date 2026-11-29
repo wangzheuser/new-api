@@ -345,19 +345,6 @@ func Register(c *gin.Context) {
 	return
 }
 
-type adminUserWithCurrentGroup struct {
-	*model.User
-	CurrentGroup string `json:"current_group"`
-}
-
-func adminUsersWithCurrentGroup(users []*model.User) []adminUserWithCurrentGroup {
-	items := make([]adminUserWithCurrentGroup, 0, len(users))
-	for _, user := range users {
-		items = append(items, adminUserWithCurrentGroup{User: user, CurrentGroup: user.EffectiveBaseGroup()})
-	}
-	return items
-}
-
 func GetAllUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
@@ -368,7 +355,11 @@ func GetAllUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(adminUsersWithCurrentGroup(users))
+	if err := model.LoadUserGroupSchedules(users); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(users)
 
 	common.ApiSuccess(c, pageInfo)
 	return
@@ -408,10 +399,10 @@ func SearchUsers(c *gin.Context) {
 		}
 		subscriptionPlanId = &parsed
 	}
-	effectiveBaseGroups := make([]string, 0)
+	effectiveGroups := make([]string, 0)
 	if effectiveGroup != "" {
 		var err error
-		effectiveBaseGroups, err = service.GetUserBaseGroupsForEffectiveGroup(effectiveGroup)
+		effectiveGroups, err = service.GetUserGroupsForEffectiveGroup(effectiveGroup)
 		if err != nil {
 			common.ApiError(c, err)
 			return
@@ -419,14 +410,14 @@ func SearchUsers(c *gin.Context) {
 	}
 	pageInfo := common.GetPageQuery(c)
 	users, total, err := model.SearchUsers(model.UserSearchFilters{
-		Keyword:             keyword,
-		BaseGroup:           group,
-		EffectiveGroup:      effectiveGroup,
-		EffectiveBaseGroups: effectiveBaseGroups,
-		Role:                role,
-		Status:              status,
-		ActiveSubscription:  activeSubscription,
-		SubscriptionPlanId:  subscriptionPlanId,
+		Keyword:            keyword,
+		Group:              group,
+		EffectiveGroup:     effectiveGroup,
+		CurrentGroups:      effectiveGroups,
+		Role:               role,
+		Status:             status,
+		ActiveSubscription: activeSubscription,
+		SubscriptionPlanId: subscriptionPlanId,
 	}, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
@@ -434,7 +425,11 @@ func SearchUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(adminUsersWithCurrentGroup(users))
+	if err := model.LoadUserGroupSchedules(users); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(users)
 	common.ApiSuccess(c, pageInfo)
 	return
 }
@@ -459,11 +454,15 @@ func GetUser(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}
+	if err := model.LoadUserGroupSchedules([]*model.User{user}); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	user.AdminPermissions = authz.Capabilities(user.Id, user.Role)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    adminUserWithCurrentGroup{User: user, CurrentGroup: user.EffectiveBaseGroup()},
+		"data":    user,
 	})
 	return
 }
