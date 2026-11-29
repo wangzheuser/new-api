@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -220,6 +220,11 @@ func (channel *Channel) GetKeys() []string {
 	return keys
 }
 
+// KeyPoolVersion binds index-based management operations to an ordered pool without exposing keys.
+func (channel *Channel) KeyPoolVersion() string {
+	return common.GenerateHMAC(fmt.Sprintf("channel-key-pool:%d:%s", channel.Id, channel.Key))
+}
+
 func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 	return channel.GetNextEnabledKeyExcluding(nil)
 }
@@ -242,6 +247,43 @@ func (channel *Channel) GetNextEnabledKeyExcluding(excludedIndexes map[int]struc
 	lock.Lock()
 	defer lock.Unlock()
 
+	if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling && !common.MemoryCacheEnabled {
+		var selected string
+		var index int
+		var selectionErr *types.NewAPIError
+		err := withLockedChannel(channel.Id, func(tx *gorm.DB, latest *Channel) error {
+			// The caller's exclusions belong to its original key list.
+			if !latest.ChannelInfo.IsMultiKey || latest.Key != channel.Key || latest.ChannelInfo.MultiKeyMode != constant.MultiKeyModePolling {
+				return errors.New("channel key pool changed during selection")
+			}
+			selected, index, selectionErr = latest.selectEnabledKey(excludedIndexes, latest.ChannelInfo.MultiKeyPollingIndex)
+			if selectionErr != nil {
+				return nil
+			}
+			return tx.Model(latest).Update("channel_info", latest.ChannelInfo).Error
+		})
+		if err != nil {
+			return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed)
+		}
+		return selected, index, selectionErr
+	}
+
+	if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
+		// The polling lock protects this cursor. The cache read lock pins the
+		// cached channel until we finish, so a rebuild sees the current cursor.
+		channelSyncLock.RLock()
+		defer channelSyncLock.RUnlock()
+		latest := channelsIDM[channel.Id]
+		if latest == nil {
+			return "", 0, types.NewError(fmt.Errorf("channel #%d no longer exists", channel.Id), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		}
+		return channel.selectEnabledKey(excludedIndexes, latest.ChannelInfo.MultiKeyPollingIndex)
+	}
+	return channel.selectEnabledKey(excludedIndexes, 0)
+}
+
+func (channel *Channel) selectEnabledKey(excludedIndexes map[int]struct{}, start int) (string, int, *types.NewAPIError) {
+	keys := channel.GetKeys()
 	statusList := channel.ChannelInfo.MultiKeyStatusList
 	// helper to get key status, default to enabled when missing
 	getStatus := func(idx int) int {
@@ -277,24 +319,6 @@ func (channel *Channel) GetNextEnabledKeyExcluding(excludedIndexes map[int]struc
 		selectedIdx := enabledIdx[rand.Intn(len(enabledIdx))]
 		return keys[selectedIdx], selectedIdx, nil
 	case constant.MultiKeyModePolling:
-		// Use channel-specific lock to ensure thread-safe polling
-
-		channelInfo, err := CacheGetChannelInfo(channel.Id)
-		if err != nil {
-			return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
-		}
-		defer func() {
-			if common.DebugEnabled {
-				logger.LogDebug(nil, "channel %d polling index: %d", channel.Id, channel.ChannelInfo.MultiKeyPollingIndex)
-			}
-			if !common.MemoryCacheEnabled {
-				_ = channel.SaveChannelInfo()
-			} else {
-				// CacheUpdateChannel(channel)
-			}
-		}()
-		// Start from the saved polling index and look for the next enabled key
-		start := channelInfo.MultiKeyPollingIndex
 		if start < 0 || start >= len(keys) {
 			start = 0
 		}
@@ -315,10 +339,6 @@ func (channel *Channel) GetNextEnabledKeyExcluding(excludedIndexes map[int]struc
 		// Unknown mode, default to first enabled key (or original key string)
 		return keys[enabledIdx[0]], enabledIdx[0], nil
 	}
-}
-
-func (channel *Channel) SaveChannelInfo() error {
-	return DB.Model(channel).Update("channel_info", channel.ChannelInfo).Error
 }
 
 func (channel *Channel) GetModels() []string {
@@ -413,6 +433,15 @@ func (channel *Channel) RecalculateMultiKeyStatus() bool {
 		channel.SetOtherInfo(info)
 	}
 	return statusChanged
+}
+
+// HasManualChannelOverride distinguishes an explicit channel disable from key exhaustion.
+func (channel *Channel) HasManualChannelOverride() bool {
+	if channel.Status != common.ChannelStatusManuallyDisabled {
+		return false
+	}
+	reason, _ := channel.GetOtherInfo()["status_reason"].(string)
+	return reason != ChannelStatusReasonAllKeysDisabled && reason != "All keys are manually disabled"
 }
 
 func (channel *Channel) GetTag() string {
@@ -641,80 +670,58 @@ func (channel *Channel) Insert() error {
 
 // Update persists editable channel fields without allowing a stale snapshot to overwrite health state.
 func (channel *Channel) Update(clearModels ...bool) error {
-	return channel.update(true, clearModels...)
+	return channel.update(nil, false, clearModels...)
 }
 
-// UpdateWithHealth persists an intentional health/key-state edit from the channel management flow.
-func (channel *Channel) UpdateWithHealth(clearModels ...bool) error {
-	return channel.update(false, clearModels...)
+// UpdateWithKeyEdit applies changes to the key list or mode using the locked channel.
+func (channel *Channel) UpdateWithKeyEdit(edit func(latest *Channel) error, resetHealth, clearModels bool) error {
+	return channel.update(edit, resetHealth, clearModels)
 }
 
-// update keeps persisted health authoritative unless the caller explicitly resets it.
-func (channel *Channel) update(preserveHealth bool, clearModels ...bool) error {
-	// If this is a multi-key channel, recalculate MultiKeySize based on the current key list to avoid inconsistency after editing keys
-	if channel.ChannelInfo.IsMultiKey {
-		var keyStr string
-		if channel.Key != "" {
-			keyStr = channel.Key
-		} else {
-			// If key is not provided, read the existing key from the database
-			if existing, err := GetChannelById(channel.Id, true); err == nil {
-				keyStr = existing.Key
-			}
-		}
-		// Parse the key list (supports newline separation or JSON array)
-		keys := []string{}
-		if keyStr != "" {
-			trimmed := strings.TrimSpace(keyStr)
-			if strings.HasPrefix(trimmed, "[") {
-				var arr []json.RawMessage
-				if err := common.Unmarshal([]byte(trimmed), &arr); err == nil {
-					keys = make([]string, len(arr))
-					for i, v := range arr {
-						keys[i] = string(v)
-					}
-				}
-			}
-			if len(keys) == 0 { // fallback to newline split
-				keys = strings.Split(strings.Trim(keyStr, "\n"), "\n")
-			}
-		}
-		channel.ChannelInfo.MultiKeySize = len(keys)
-		// Clean up status data that exceeds the new key count to prevent index out of range
-		if channel.ChannelInfo.MultiKeyStatusList != nil {
-			for idx := range channel.ChannelInfo.MultiKeyStatusList {
-				if idx >= channel.ChannelInfo.MultiKeySize {
-					delete(channel.ChannelInfo.MultiKeyStatusList, idx)
-				}
-			}
-		}
-	}
-	err := DB.Transaction(func(tx *gorm.DB) error {
+func withLockedChannel(id int, update func(*gorm.DB, *Channel) error) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
 		var latest Channel
-		if err := lockForUpdate(tx).First(&latest, channel.Id).Error; err != nil {
+		if err := lockForUpdate(tx).First(&latest, id).Error; err != nil {
 			return err
 		}
-		if preserveHealth {
-			channel.Status = latest.Status
-			latestOtherInfo := latest.GetOtherInfo()
-			otherInfo := channel.GetOtherInfo()
-			for _, key := range []string{"status_reason", "status_time"} {
-				if value, exists := latestOtherInfo[key]; exists {
-					otherInfo[key] = value
-				} else {
-					delete(otherInfo, key)
-				}
+		return update(tx, &latest)
+	})
+}
+
+func (channel *Channel) update(edit func(*Channel) error, resetHealth bool, clearModels ...bool) error {
+	return withLockedChannel(channel.Id, func(tx *gorm.DB, latest *Channel) error {
+		channel.ChannelInfo = latest.ChannelInfo
+		if edit != nil {
+			if err := edit(latest); err != nil {
+				return err
 			}
-			channel.SetOtherInfo(otherInfo)
 		}
+		channel.Status = latest.Status
+		latestOtherInfo := latest.GetOtherInfo()
+		otherInfo := channel.GetOtherInfo()
+		for _, key := range []string{"status_reason", "status_time"} {
+			if value, exists := latestOtherInfo[key]; exists {
+				otherInfo[key] = value
+			} else {
+				delete(otherInfo, key)
+			}
+		}
+		channel.SetOtherInfo(otherInfo)
+
+		channel.Keys = nil
 		sameKeySet := channel.Key == "" || channel.Key == latest.Key
-		if preserveHealth && latest.ChannelInfo.IsMultiKey && channel.ChannelInfo.IsMultiKey && sameKeySet {
-			channel.ChannelInfo.MultiKeyStatusList = maps.Clone(latest.ChannelInfo.MultiKeyStatusList)
-			channel.ChannelInfo.MultiKeyDisabledReason = maps.Clone(latest.ChannelInfo.MultiKeyDisabledReason)
-			channel.ChannelInfo.MultiKeyDisabledTime = maps.Clone(latest.ChannelInfo.MultiKeyDisabledTime)
-			channel.ChannelInfo.MultiKeyPollingIndex = latest.ChannelInfo.MultiKeyPollingIndex
+		if channel.ChannelInfo.IsMultiKey {
+			channel.ChannelInfo.MultiKeySize = len(latest.GetKeys())
+			if channel.Key != "" {
+				channel.ChannelInfo.MultiKeySize = len(channel.GetKeys())
+			}
 		}
-		if preserveHealth && channel.ChannelInfo.IsMultiKey && !sameKeySet {
+		if resetHealth {
+			channel.ChannelInfo.MultiKeyStatusList = nil
+			channel.ChannelInfo.MultiKeyDisabledReason = nil
+			channel.ChannelInfo.MultiKeyDisabledTime = nil
+			channel.ChannelInfo.MultiKeyPollingIndex = 0
+		} else if channel.ChannelInfo.IsMultiKey && !sameKeySet {
 			// Match retained keys by value so concurrent health changes survive a key-pool edit.
 			latestIndexes := make(map[string]int)
 			for index, key := range latest.GetKeys() {
@@ -739,26 +746,49 @@ func (channel *Channel) update(preserveHealth bool, clearModels ...bool) error {
 					channel.ChannelInfo.MultiKeyDisabledTime[index] = disabledAt
 				}
 			}
-			// Appending a key must not undo an operator's channel-wide disable.
-			if latest.Status != common.ChannelStatusManuallyDisabled {
-				channel.RecalculateMultiKeyStatus()
-			}
+		}
+		if channel.ChannelInfo.IsMultiKey && (resetHealth || !sameKeySet) && !latest.HasManualChannelOverride() {
+			channel.RecalculateMultiKeyStatus()
 		}
 		if err := tx.Model(channel).Updates(channel).Error; err != nil {
 			return err
 		}
 		// Struct updates skip zero values; an explicit empty model list must still be saved.
 		if len(clearModels) > 0 && clearModels[0] && channel.Models == "" {
-			return tx.Model(channel).Update("models", "").Error
+			if err := tx.Model(channel).Update("models", "").Error; err != nil {
+				return err
+			}
 		}
-		return nil
+		if err := tx.First(channel, channel.Id).Error; err != nil {
+			return err
+		}
+		return channel.UpdateAbilities(tx)
 	})
-	if err != nil {
-		return err
+}
+
+// UpdateMultiKeyPool limits management writes to the locked key pool and its routing status.
+func UpdateMultiKeyPool(id int, update func(*Channel) error) error {
+	return withLockedChannel(id, func(tx *gorm.DB, channel *Channel) error {
+		oldKey, oldStatus := channel.Key, channel.Status
+		if err := update(channel); err != nil {
+			return err
+		}
+		fields := []string{"channel_info", "status", "other_info"}
+		if oldKey != channel.Key {
+			fields = append(fields, "key")
+		}
+		if err := tx.Model(channel).Select(fields).Updates(channel).Error; err != nil {
+			return err
+		}
+		return updateChannelAbilityStatus(tx, channel, oldStatus)
+	})
+}
+
+func updateChannelAbilityStatus(tx *gorm.DB, channel *Channel, oldStatus int) error {
+	if oldStatus == channel.Status {
+		return nil
 	}
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
-	return err
+	return tx.Model(&Ability{}).Where("channel_id = ?", channel.Id).Update("enabled", channel.Status == common.ChannelStatusEnabled).Error
 }
 
 func (channel *Channel) UpdateResponseTime(responseTime int64) {
@@ -896,14 +926,32 @@ func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason
 
 // UpdateChannelStatus resolves the current key and persists health plus routing ability atomically.
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) bool {
+	return updateChannelStatus(channelId, usingKey, status, reason, false)
+}
+
+// RecoverAutoDisabledChannel only recovers a channel or key still eligible after a successful probe.
+func RecoverAutoDisabledChannel(channelId int, usingKey string) bool {
+	return updateChannelStatus(channelId, usingKey, common.ChannelStatusEnabled, "", true)
+}
+
+func updateChannelStatus(channelId int, usingKey string, status int, reason string, recovering bool) bool {
 	// SQLite 不支持行锁；进程内串行化也避免关闭内存缓存时丢失密钥状态更新。
 	channelStatusLock.Lock()
 	defer channelStatusLock.Unlock()
 	changed := false
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var channel Channel
-		if err := lockForUpdate(tx).First(&channel, channelId).Error; err != nil {
-			return err
+	err := withLockedChannel(channelId, func(tx *gorm.DB, channel *Channel) error {
+		if recovering {
+			if channel.HasManualChannelOverride() {
+				return nil
+			}
+			if channel.ChannelInfo.IsMultiKey {
+				index := slices.Index(channel.GetKeys(), usingKey)
+				if usingKey == "" || index < 0 || channel.ChannelInfo.MultiKeyStatusList[index] != common.ChannelStatusAutoDisabled {
+					return nil
+				}
+			} else if channel.Status != common.ChannelStatusAutoDisabled || channel.Key != usingKey {
+				return nil
+			}
 		}
 		beforeStatus := channel.Status
 		if channel.ChannelInfo.IsMultiKey {
@@ -911,7 +959,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 				return nil
 			}
 			// 从锁定的最新记录按密钥内容定位，不能复用请求开始时的下标。
-			if !handlerMultiKeyUpdate(&channel, usingKey, status, reason) {
+			if !handlerMultiKeyUpdate(channel, usingKey, status, reason) {
 				return nil
 			}
 		} else {
@@ -924,13 +972,11 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			channel.SetOtherInfo(info)
 			channel.Status = status
 		}
-		if err := tx.Model(&channel).Select("status", "channel_info", "other_info").Updates(&channel).Error; err != nil {
+		if err := tx.Model(channel).Select("status", "channel_info", "other_info").Updates(channel).Error; err != nil {
 			return err
 		}
-		if beforeStatus != channel.Status {
-			if err := tx.Model(&Ability{}).Where("channel_id = ?", channelId).Update("enabled", channel.Status == common.ChannelStatusEnabled).Error; err != nil {
-				return err
-			}
+		if err := updateChannelAbilityStatus(tx, channel, beforeStatus); err != nil {
+			return err
 		}
 		changed = true
 		return nil
@@ -949,7 +995,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 func EnableChannelByTag(tag string) error {
 	channelStatusLock.Lock()
 	defer channelStatusLock.Unlock()
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
 		var channels []Channel
 		if err := lockForUpdate(tx).Where("tag = ?", tag).Find(&channels).Error; err != nil {
 			return err
@@ -966,19 +1012,14 @@ func EnableChannelByTag(tag string) error {
 				return err
 			}
 		}
-		return nil
+		return tx.Model(&Ability{}).Where("tag = ?", tag).Update("enabled", true).Error
 	})
-	if err != nil {
-		return err
-	}
-	err = UpdateAbilityStatusByTag(tag, true)
-	return err
 }
 
 func DisableChannelByTag(tag string) error {
 	channelStatusLock.Lock()
 	defer channelStatusLock.Unlock()
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
 		var channels []Channel
 		if err := lockForUpdate(tx).Where("tag = ?", tag).Find(&channels).Error; err != nil {
 			return err
@@ -995,13 +1036,8 @@ func DisableChannelByTag(tag string) error {
 				return err
 			}
 		}
-		return nil
+		return tx.Model(&Ability{}).Where("tag = ?", tag).Update("enabled", false).Error
 	})
-	if err != nil {
-		return err
-	}
-	err = UpdateAbilityStatusByTag(tag, false)
-	return err
 }
 
 func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string) error {

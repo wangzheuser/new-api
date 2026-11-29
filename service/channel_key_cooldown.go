@@ -290,9 +290,6 @@ func LoadMultiKeyCooldowns(channelID int, key string) []dto.MultiKeyTemporaryDis
 
 // ClearMultiKeyModelCooldown remains as a compatibility alias and clears the whole key.
 func ClearMultiKeyModelCooldown(channelID int, key, upstreamModel string) error {
-	if !common.RedisEnabled || common.RDB == nil {
-		return fmt.Errorf("Redis is unavailable")
-	}
-	clearMultiKeyKeyCooldown(channelID, key)
-	return nil
+	_, err := ClearMultiKeyCooldowns(channelID, []string{key})
+	return err
 }

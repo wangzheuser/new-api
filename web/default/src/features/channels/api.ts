@@ -41,6 +41,7 @@ import type {
   GetChannelsParams,
   GetChannelsResponse,
   MultiKeyManageParams,
+  MultiKeyManageResponse,
   MultiKeyStatusResponse,
   MultiKeyTestResult,
   SearchChannelsParams,
@@ -241,11 +242,14 @@ export async function testChannel(
  */
 export async function testMultiKey(
   channelId: number,
-  keyIndex: number
+  keyIndex: number,
+  keyPoolVersion: string
 ): Promise<Omit<MultiKeyTestResult, 'tested_at'>> {
   const res = await api.get(
     `/api/channel/test/${channelId}`,
-    channelActionConfig({ params: { key_index: keyIndex } })
+    channelActionConfig({
+      params: { key_index: keyIndex, key_pool_version: keyPoolVersion },
+    })
   )
   return res.data
 }
@@ -473,9 +477,9 @@ export async function resetCodexUsage(
 /**
  * Manage multi-key channel operations
  */
-export async function manageMultiKeys(
+export async function manageMultiKeys<T = unknown>(
   params: MultiKeyManageParams
-): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
+): Promise<MultiKeyManageResponse<T>> {
   const res = await api.post(
     '/api/channel/multi_key/manage',
     params,
@@ -493,91 +497,13 @@ export async function getMultiKeyStatus(
   pageSize = 50,
   status?: number
 ): Promise<MultiKeyStatusResponse> {
-  return manageMultiKeys({
+  return manageMultiKeys<NonNullable<MultiKeyStatusResponse['data']>>({
     channel_id: channelId,
     action: 'get_key_status',
     page,
     page_size: pageSize,
     status,
-  }) as Promise<MultiKeyStatusResponse>
-}
-
-/**
- * Enable a specific key in multi-key channel
- */
-export async function enableMultiKey(
-  channelId: number,
-  keyIndex: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'enable_key',
-    key_index: keyIndex,
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Disable a specific key in multi-key channel
- */
-export async function disableMultiKey(
-  channelId: number,
-  keyIndex: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'disable_key',
-    key_index: keyIndex,
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Delete a specific key in multi-key channel
- */
-export async function deleteMultiKey(
-  channelId: number,
-  keyIndex: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'delete_key',
-    key_index: keyIndex,
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Enable all keys in multi-key channel
- */
-export async function enableAllMultiKeys(
-  channelId: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'enable_all_keys',
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Disable all keys in multi-key channel
- */
-export async function disableAllMultiKeys(
-  channelId: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'disable_all_keys',
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Delete all disabled keys in multi-key channel
- */
-export async function deleteDisabledMultiKeys(
-  channelId: number
-): Promise<{ success: boolean; message?: string; data?: number }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'delete_disabled_keys',
-  }) as Promise<{ success: boolean; message?: string; data?: number }>
+  })
 }
 
 // ============================================================================

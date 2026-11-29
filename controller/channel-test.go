@@ -1335,11 +1335,6 @@ func TestChannel(c *gin.Context) {
 			return
 		}
 	}
-	//defer func() {
-	//	if channel.ChannelInfo.IsMultiKey {
-	//		go func() { _ = channel.SaveChannelInfo() }()
-	//	}
-	//}()
 	testModel := c.Query("model")
 	endpointType := c.Query("endpoint_type")
 	isStream, _ := strconv.ParseBool(c.Query("stream"))
@@ -1361,6 +1356,18 @@ func TestChannel(c *gin.Context) {
 	if keyIndex != nil && nativeProbe {
 		common.ApiError(c, errors.New("key_index cannot be combined with probe_mode"))
 		return
+	}
+	if keyIndex != nil {
+		// A targeted test must use the same persisted ordering as the management list.
+		channel, err = model.GetChannelById(channelId, true)
+		if err != nil {
+			common.ApiErrorT(c, "Channel does not exist")
+			return
+		}
+		if version := c.Query("key_pool_version"); version != "" && version != channel.KeyPoolVersion() {
+			respondMultiKeyManageError(c, errMultiKeyPoolChanged)
+			return
+		}
 	}
 	if nativeProbe {
 		runNativeProtocolProbe(c, channel, testModel, endpointType, isStream, probeCase, false)
@@ -1748,7 +1755,7 @@ func respondChannelConnectionTimeout(c *gin.Context, channelID int, startedAt ti
 // respondChannelConnectionTest writes the shared success and failure response for connection tests.
 func respondChannelConnectionTest(c *gin.Context, channel *model.Channel, tik time.Time, result testResult, options channelTestResponseOptions) {
 	if options.keyIndex != nil {
-		respondMultiKeyConnectionTest(c, tik, result, *options.keyIndex)
+		respondMultiKeyConnectionTest(c, tik, result, *options.keyIndex, channel.KeyPoolVersion())
 		return
 	}
 	if result.localErr != nil {
@@ -1790,16 +1797,17 @@ func respondChannelConnectionTest(c *gin.Context, channel *model.Channel, tik ti
 }
 
 // respondMultiKeyConnectionTest writes the structured result consumed by the multi-key test queue.
-func respondMultiKeyConnectionTest(c *gin.Context, tik time.Time, result testResult, keyIndex int) {
+func respondMultiKeyConnectionTest(c *gin.Context, tik time.Time, result testResult, keyIndex int, keyPoolVersion string) {
 	milliseconds := time.Since(tik).Milliseconds()
 	classification := classifyMultiKeyTestResult(result)
 	response := gin.H{
-		"success":        classification == "available",
-		"message":        "",
-		"key_index":      keyIndex,
-		"classification": classification,
-		"http_status":    result.upstreamStatus,
-		"time":           float64(milliseconds) / 1000.0,
+		"success":          classification == "available",
+		"message":          "",
+		"key_index":        keyIndex,
+		"key_pool_version": keyPoolVersion,
+		"classification":   classification,
+		"http_status":      result.upstreamStatus,
+		"time":             float64(milliseconds) / 1000.0,
 	}
 	if result.newAPIError != nil {
 		response["error_code"] = result.newAPIError.GetErrorCode()

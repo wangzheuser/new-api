@@ -30,6 +30,7 @@ import type { MultiKeyCooldown } from '../../types'
 export function MultiKeyCooldowns(props: {
   channelId: number
   keyIndex: number
+  keyPoolVersion: string
   cooldowns?: MultiKeyCooldown[]
   canEdit: boolean
   onChange: () => void
@@ -45,9 +46,16 @@ export function MultiKeyCooldowns(props: {
       const response = await manageMultiKeys({
         channel_id: props.channelId,
         key_index: props.keyIndex,
+        key_pool_version: props.keyPoolVersion,
         action: 'clear_key_cooldown',
       })
-      if (!response.success) throw new Error(response.message)
+      if (!response.success) {
+        toast.error(
+          response.message_key
+            ? t(response.message_key, { defaultValue: response.message })
+            : response.message || t('Operation failed')
+        )
+      }
       setSelected(false)
       props.onChange()
     } catch (error) {

@@ -191,41 +191,39 @@ func LoadMultiKeyTemporaryDisableInfo(channel *model.Channel) map[int]dto.MultiK
 
 // ClearMultiKeyTemporaryDisable removes one key cooldown and releases the pool for reevaluation.
 func ClearMultiKeyTemporaryDisable(channelId int, key string) bool {
-	return clearMultiKeyKeyCooldown(channelId, key)
-}
-
-// clearMultiKeyKeyCooldown removes one whole-key cooldown and reevaluates channel availability.
-func clearMultiKeyKeyCooldown(channelId int, key string) bool {
 	if channelId <= 0 || key == "" || !common.RedisEnabled || common.RDB == nil {
 		return false
 	}
-	removed := int64(0)
-	patterns := []string{multiKeyTemporaryDisableKey(channelId, key)}
-	for _, pattern := range patterns {
-		var cursor uint64
-		for {
-			names, next, err := common.RDB.Scan(context.Background(), cursor, pattern, 100).Result()
-			if err != nil {
-				logChannelAutoDisableRedisError(err)
-				return false
-			}
-			if len(names) > 0 {
-				count, err := common.RDB.Del(context.Background(), names...).Result()
-				if err != nil {
-					logChannelAutoDisableRedisError(err)
-					return false
-				}
-				removed += count
-			}
-			cursor = next
-			if cursor == 0 {
-				break
-			}
+	removed, _ := ClearMultiKeyCooldowns(channelId, []string{key})
+	return removed
+}
+
+// ClearMultiKeyCooldowns removes the selected whole-key cooldowns and refreshes the pool once.
+func ClearMultiKeyCooldowns(channelId int, keys []string) (bool, error) {
+	if !common.RedisEnabled || common.RDB == nil {
+		return false, common.NewMessage("Redis is unavailable")
+	}
+	names := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if key != "" {
+			names = append(names, multiKeyTemporaryDisableKey(channelId, key))
 		}
 	}
-	_, _ = common.RDB.Del(context.Background(), multiKeyPoolBlockedKey(channelId)).Result()
+	if len(names) == 0 {
+		return false, nil
+	}
+	ctx := context.Background()
+	count, err := common.RDB.Del(ctx, names...).Result()
+	if err != nil {
+		logChannelAutoDisableRedisError(err)
+		return false, err
+	}
+	if err := common.RDB.Del(ctx, multiKeyPoolBlockedKey(channelId)).Err(); err != nil {
+		logChannelAutoDisableRedisError(err)
+		return count > 0, err
+	}
 	refreshMultiKeyPoolBlock(channelId)
-	return removed > 0
+	return count > 0, nil
 }
 
 // ClearAllMultiKeyTemporaryDisable removes all cooldown state for one channel.

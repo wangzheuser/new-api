@@ -29,7 +29,7 @@ import {
   Power,
   PowerOff,
 } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -59,15 +59,7 @@ import {
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  getMultiKeyStatus,
-  enableMultiKey,
-  disableMultiKey,
-  deleteMultiKey,
-  enableAllMultiKeys,
-  disableAllMultiKeys,
-  deleteDisabledMultiKeys,
-} from '../../api'
+import { getMultiKeyStatus, manageMultiKeys } from '../../api'
 import { MULTI_KEY_FILTER_OPTIONS } from '../../constants'
 import { useMultiKeyTest } from '../../hooks/use-multi-key-test'
 import {
@@ -82,6 +74,7 @@ import {
 import type {
   KeyStatus,
   MultiKeyConfirmAction,
+  MultiKeyManageParams,
   MultiKeyTestResult,
 } from '../../types'
 import { useChannels } from '../channels-provider'
@@ -94,6 +87,20 @@ import { MultiKeyTestResultBadge } from './multi-key-test-result'
 type MultiKeyManageDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+}
+
+const manageActions: Record<
+  MultiKeyConfirmAction['type'],
+  MultiKeyManageParams['action']
+> = {
+  enable: 'enable_key',
+  disable: 'disable_key',
+  delete: 'delete_key',
+  'enable-all': 'enable_all_keys',
+  'disable-all': 'disable_all_keys',
+  'delete-disabled': 'delete_disabled_keys',
+  'enable-available': 'enable_keys',
+  'disable-unavailable': 'disable_keys',
 }
 
 export function MultiKeyManageDialog({
@@ -115,7 +122,11 @@ export function MultiKeyManageDialog({
   const [keys, setKeys] = useState<KeyStatus[]>([])
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
-  const [total, setTotal] = useState(0)
+  const [keyCount, setKeyCount] = useState(0)
+  const [keyPoolVersion, setKeyPoolVersion] = useState('')
+  const latestStatusRequest = useRef(0)
+  const displayedPoolVersion = useRef('')
+  const displayedChannel = useRef<number | null>(null)
   const [totalPages, setTotalPages] = useState(0)
   const [enabledCount, setEnabledCount] = useState(0)
   const [manualDisabledCount, setManualDisabledCount] = useState(0)
@@ -133,16 +144,27 @@ export function MultiKeyManageDialog({
   const multiKeyTest = useMultiKeyTest({
     channelId: currentRow?.id ?? 0,
     open,
+    keyPoolVersion,
   })
 
   // Reset and load data when dialog opens
   useEffect(() => {
     if (open && currentRow) {
+      displayedChannel.current = currentRow.id
+      displayedPoolVersion.current = ''
+      setKeyPoolVersion('')
+      setKeyCount(0)
+      setKeys([])
+      setConfirmAction(null)
+      setIsPerformingAction(false)
       setNowSeconds(Date.now() / 1000)
       setCurrentPage(1)
       setStatusFilter(null)
       multiKeyTest.reset()
-      loadKeyStatus(1, pageSize, null)
+      void loadKeyStatus(1, pageSize, null)
+    }
+    return () => {
+      displayedChannel.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, currentRow?.id])
@@ -162,8 +184,12 @@ export function MultiKeyManageDialog({
     size: number = pageSize,
     status: number | null = statusFilter
   ) => {
-    if (!currentRow) return
+    if (!currentRow || displayedChannel.current !== currentRow.id) return
 
+    const requestId = ++latestStatusRequest.current
+    const isCurrentRequest = () =>
+      requestId === latestStatusRequest.current &&
+      displayedChannel.current === currentRow.id
     setIsLoading(true)
     try {
       const response = await getMultiKeyStatus(
@@ -173,9 +199,17 @@ export function MultiKeyManageDialog({
         status === null ? undefined : status
       )
 
+      if (!isCurrentRequest()) return
       if (response.success && response.data) {
+        const version = response.data.key_pool_version
+        if (displayedPoolVersion.current !== version) {
+          displayedPoolVersion.current = version
+          multiKeyTest.reset()
+          setDetailsResult(null)
+        }
+        setKeyPoolVersion(version)
+        setKeyCount(response.data.key_count)
         setKeys(response.data.keys || [])
-        setTotal(response.data.total || 0)
         setCurrentPage(response.data.page || 1)
         setPageSize(response.data.page_size || 10)
         setTotalPages(response.data.total_pages || 0)
@@ -187,11 +221,15 @@ export function MultiKeyManageDialog({
         toast.error(response.message || t('Failed to load key status'))
       }
     } catch (error: unknown) {
-      toast.error(
-        error instanceof Error ? error.message : t('Failed to load key status')
-      )
+      if (isCurrentRequest()) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : t('Failed to load key status')
+        )
+      }
     } finally {
-      setIsLoading(false)
+      if (isCurrentRequest()) setIsLoading(false)
     }
   }
 
@@ -207,12 +245,16 @@ export function MultiKeyManageDialog({
     loadKeyStatus(newPage, pageSize)
   }
 
+  const confirm = (action: MultiKeyConfirmAction) => {
+    if (keyPoolVersion) setConfirmAction({ ...action, keyPoolVersion })
+  }
+
   const performAction = async () => {
-    if (!confirmAction || !currentRow) return
+    if (!confirmAction?.keyPoolVersion || !currentRow) return
+    const { type, keyIndex, keyIndexes } = confirmAction
     if (
       !canEditSensitive &&
-      (confirmAction.type === 'delete' ||
-        confirmAction.type === 'delete-disabled')
+      (type === 'delete' || type === 'delete-disabled')
     ) {
       setConfirmAction(null)
       return
@@ -220,66 +262,44 @@ export function MultiKeyManageDialog({
 
     setIsPerformingAction(true)
     try {
-      const { type, keyIndex } = confirmAction
-      let response
-
-      // Execute the appropriate action
-      if (type === 'enable' && keyIndex !== undefined) {
-        response = await enableMultiKey(currentRow.id, keyIndex)
-      } else if (type === 'disable' && keyIndex !== undefined) {
-        response = await disableMultiKey(currentRow.id, keyIndex)
-      } else if (type === 'delete' && keyIndex !== undefined) {
-        response = await deleteMultiKey(currentRow.id, keyIndex)
-      } else if (type === 'enable-all') {
-        response = await enableAllMultiKeys(currentRow.id)
-      } else if (type === 'disable-all') {
-        response = await disableAllMultiKeys(currentRow.id)
-      } else if (type === 'delete-disabled') {
-        response = await deleteDisabledMultiKeys(currentRow.id)
-      } else if (type === 'disable-unavailable') {
-        const responses = await Promise.all(
-          (confirmAction.keyIndexes || []).map((index) =>
-            disableMultiKey(currentRow.id, index)
-          )
-        )
-        response = responses.find((item) => !item.success) || { success: true }
-      } else if (type === 'enable-available') {
-        const responses = await Promise.all(
-          (confirmAction.keyIndexes || []).map((index) =>
-            enableMultiKey(currentRow.id, index)
-          )
-        )
-        response = responses.find((item) => !item.success) || { success: true }
-      }
-
-      if (response?.success) {
-        toast.success(response.message || t('Operation successful'))
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-        // Reload data - reset to page 1 for bulk actions
-        const isBulkAction =
-          type.includes('all') ||
-          type === 'delete-disabled' ||
-          type === 'disable-unavailable' ||
-          type === 'enable-available'
-        if (isBulkAction) {
-          setCurrentPage(1)
-          loadKeyStatus(1, pageSize)
-        } else {
-          loadKeyStatus(currentPage, pageSize)
-        }
-        if (type === 'delete' || type === 'delete-disabled') {
-          multiKeyTest.reset()
-        }
+      const response = await manageMultiKeys({
+        channel_id: currentRow.id,
+        action: manageActions[type],
+        key_index: keyIndex,
+        key_indexes: keyIndexes,
+        key_pool_version: confirmAction.keyPoolVersion,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      if (displayedChannel.current !== currentRow.id) return
+      const message = response.message_key
+        ? t(response.message_key, {
+            ...response.message_params,
+            defaultValue: response.message,
+          })
+        : response.message
+      if (response.success) {
+        toast.success(message || t('Operation successful'))
       } else {
-        toast.error(response?.message || t('Operation failed'))
+        toast.error(message || t('Operation failed'))
       }
+      const bulk =
+        type.includes('all') ||
+        type === 'delete-disabled' ||
+        keyIndexes !== undefined
+      void loadKeyStatus(response.success && bulk ? 1 : currentPage, pageSize)
     } catch (error: unknown) {
+      if (displayedChannel.current !== currentRow.id) return
       toast.error(
         error instanceof Error ? error.message : t('Operation failed')
       )
+      void loadKeyStatus()
     } finally {
-      setIsPerformingAction(false)
-      setConfirmAction(null)
+      if (displayedChannel.current === currentRow.id) {
+        setIsPerformingAction(false)
+        setConfirmAction(null)
+      }
     }
   }
 
@@ -312,7 +332,8 @@ export function MultiKeyManageDialog({
   }
 
   const testActionIndexes = getMultiKeyTestActionIndexes(
-    multiKeyTest.results.values()
+    multiKeyTest.results.values(),
+    keyPoolVersion
   )
   const abnormalIndexes = [...multiKeyTest.results.values()]
     .filter((result) => !result.success)
@@ -323,7 +344,6 @@ export function MultiKeyManageDialog({
     multiKeyTest.runTotal > 0
       ? (multiKeyTest.runCompleted / multiKeyTest.runTotal) * 100
       : 0
-  const keyCount = currentRow?.channel_info?.multi_key_size || total
   let testProgressLabel = t('Testing completed')
   if (multiKeyTest.runState === 'running') {
     testProgressLabel = t('Testing keys')
@@ -396,13 +416,13 @@ export function MultiKeyManageDialog({
               count={
                 showTestSummary ? multiKeyTest.summary.completed : enabledCount
               }
-              total={showTestSummary ? keyCount : total}
+              total={keyCount}
             />
             {!showTestSummary && (
               <StatisticsCard
                 label={t('Temporary Disabled')}
                 count={temporaryDisabledCount}
-                total={total}
+                total={keyCount}
               />
             )}
             <StatisticsCard
@@ -412,7 +432,7 @@ export function MultiKeyManageDialog({
                   ? multiKeyTest.summary.available
                   : manualDisabledCount
               }
-              total={showTestSummary ? keyCount : total}
+              total={keyCount}
             />
             <StatisticsCard
               label={t(showTestSummary ? 'Abnormal' : 'Auto Disabled')}
@@ -421,7 +441,7 @@ export function MultiKeyManageDialog({
                   ? multiKeyTest.summary.abnormal
                   : autoDisabledCount
               }
-              total={showTestSummary ? keyCount : total}
+              total={keyCount}
             />
           </div>
 
@@ -479,7 +499,7 @@ export function MultiKeyManageDialog({
                   variant='default'
                   size='sm'
                   onClick={() => void startAllKeyTests()}
-                  disabled={keyCount === 0}
+                  disabled={!keyPoolVersion || keyCount === 0}
                 >
                   <Play className='h-4 w-4' />
                   {t('Test all keys')}
@@ -500,37 +520,39 @@ export function MultiKeyManageDialog({
                   </Button>
                 )}
 
-              {testActionIndexes.unavailable.length > 0 && (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() =>
-                    setConfirmAction({
-                      type: 'disable-unavailable',
-                      keyIndexes: testActionIndexes.unavailable,
-                    })
-                  }
-                >
-                  <ShieldOff className='h-4 w-4' />
-                  {t('Disable unavailable')}
-                </Button>
-              )}
+              {testActionIndexes.unavailable.length > 0 &&
+                multiKeyTest.runState !== 'running' && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() =>
+                      confirm({
+                        type: 'disable-unavailable',
+                        keyIndexes: testActionIndexes.unavailable,
+                      })
+                    }
+                  >
+                    <ShieldOff className='h-4 w-4' />
+                    {t('Disable unavailable')}
+                  </Button>
+                )}
 
-              {testActionIndexes.available.length > 0 && (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() =>
-                    setConfirmAction({
-                      type: 'enable-available',
-                      keyIndexes: testActionIndexes.available,
-                    })
-                  }
-                >
-                  <CheckCircle2 className='h-4 w-4' />
-                  {t('Enable available')}
-                </Button>
-              )}
+              {testActionIndexes.available.length > 0 &&
+                multiKeyTest.runState !== 'running' && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() =>
+                      confirm({
+                        type: 'enable-available',
+                        keyIndexes: testActionIndexes.available,
+                      })
+                    }
+                  >
+                    <CheckCircle2 className='h-4 w-4' />
+                    {t('Enable available')}
+                  </Button>
+                )}
               <Button
                 variant='outline'
                 size='sm'
@@ -547,7 +569,7 @@ export function MultiKeyManageDialog({
                 <Button
                   variant='default'
                   size='sm'
-                  onClick={() => setConfirmAction({ type: 'enable-all' })}
+                  onClick={() => confirm({ type: 'enable-all' })}
                 >
                   <Power className='mr-2 h-4 w-4' />
                   {t('Enable All')}
@@ -558,7 +580,7 @@ export function MultiKeyManageDialog({
                 <Button
                   variant='destructive'
                   size='sm'
-                  onClick={() => setConfirmAction({ type: 'disable-all' })}
+                  onClick={() => confirm({ type: 'disable-all' })}
                 >
                   <PowerOff className='mr-2 h-4 w-4' />
                   {t('Disable All')}
@@ -571,7 +593,7 @@ export function MultiKeyManageDialog({
                   size='sm'
                   onClick={() => {
                     if (!canEditSensitive) return
-                    setConfirmAction({ type: 'delete-disabled' })
+                    confirm({ type: 'delete-disabled' })
                   }}
                   disabled={!canEditSensitive}
                   title={
@@ -623,7 +645,9 @@ export function MultiKeyManageDialog({
                       key.cooldowns?.length ? (
                         <MultiKeyCooldowns
                           channelId={currentRow.id}
+                          key={keyPoolVersion}
                           keyIndex={key.index}
+                          keyPoolVersion={keyPoolVersion}
                           cooldowns={key.cooldowns}
                           canEdit={canEditSensitive}
                           onChange={() => {
@@ -702,7 +726,7 @@ export function MultiKeyManageDialog({
                         onTest={(keyIndex) =>
                           void multiKeyTest.testKey(keyIndex)
                         }
-                        onAction={setConfirmAction}
+                        onAction={confirm}
                       />
                     ),
                   },

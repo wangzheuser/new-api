@@ -55,6 +55,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
   const [loading, setLoading] = useState(false);
   const [canManageCooldowns, setCanManageCooldowns] = useState(false);
   const [keyStatusList, setKeyStatusList] = useState([]);
+  const [keyPoolVersion, setKeyPoolVersion] = useState();
   const [operationLoading, setOperationLoading] = useState({});
 
   // Pagination states
@@ -98,6 +99,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
       if (res.data.success) {
         const data = res.data.data;
         setKeyStatusList(data.keys || []);
+        setKeyPoolVersion(data.key_pool_version);
         setCanManageCooldowns(data.can_manage_cooldowns === true);
         setTotal(data.total || 0);
         setCurrentPage(data.page || 1);
@@ -109,7 +111,14 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         setManualDisabledCount(data.manual_disabled_count || 0);
         setAutoDisabledCount(data.auto_disabled_count || 0);
       } else {
-        showError(res.data.message);
+        showError(
+          res.data.message_key
+            ? t(res.data.message_key, {
+                ...res.data.message_params,
+                defaultValue: res.data.message,
+              })
+            : res.data.message,
+        );
       }
     } catch (error) {
       console.error(error);
@@ -117,6 +126,18 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const showManageError = (response) => {
+    showError(
+      response.message_key
+        ? t(response.message_key, {
+            ...response.message_params,
+            defaultValue: response.message,
+          })
+        : response.message,
+    );
+    void loadKeyStatus();
   };
 
   // Disable a specific key
@@ -129,6 +150,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         channel_id: channel.id,
         action: 'disable_key',
         key_index: keyIndex,
+        key_pool_version: keyPoolVersion,
       });
 
       if (res.data.success) {
@@ -136,7 +158,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         await loadKeyStatus(currentPage, pageSize); // Reload current page
         onRefresh && onRefresh(); // Refresh parent component
       } else {
-        showError(res.data.message);
+        showManageError(res.data);
       }
     } catch (error) {
       showError(t('禁用密钥失败'));
@@ -155,6 +177,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         channel_id: channel.id,
         action: 'enable_key',
         key_index: keyIndex,
+        key_pool_version: keyPoolVersion,
       });
 
       if (res.data.success) {
@@ -162,7 +185,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         await loadKeyStatus(currentPage, pageSize); // Reload current page
         onRefresh && onRefresh(); // Refresh parent component
       } else {
-        showError(res.data.message);
+        showManageError(res.data);
       }
     } catch (error) {
       showError(t('启用密钥失败'));
@@ -179,6 +202,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
       const res = await API.post('/api/channel/multi_key/manage', {
         channel_id: channel.id,
         action: 'enable_all_keys',
+        key_pool_version: keyPoolVersion,
       });
 
       if (res.data.success) {
@@ -188,7 +212,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         await loadKeyStatus(1, pageSize);
         onRefresh && onRefresh(); // Refresh parent component
       } else {
-        showError(res.data.message);
+        showManageError(res.data);
       }
     } catch (error) {
       showError(t('启用所有密钥失败'));
@@ -205,6 +229,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
       const res = await API.post('/api/channel/multi_key/manage', {
         channel_id: channel.id,
         action: 'disable_all_keys',
+        key_pool_version: keyPoolVersion,
       });
 
       if (res.data.success) {
@@ -214,7 +239,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         await loadKeyStatus(1, pageSize);
         onRefresh && onRefresh(); // Refresh parent component
       } else {
-        showError(res.data.message);
+        showManageError(res.data);
       }
     } catch (error) {
       showError(t('禁用所有密钥失败'));
@@ -231,6 +256,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
       const res = await API.post('/api/channel/multi_key/manage', {
         channel_id: channel.id,
         action: 'delete_disabled_keys',
+        key_pool_version: keyPoolVersion,
       });
 
       if (res.data.success) {
@@ -240,7 +266,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         await loadKeyStatus(1, pageSize);
         onRefresh && onRefresh(); // Refresh parent component
       } else {
-        showError(res.data.message);
+        showManageError(res.data);
       }
     } catch (error) {
       showError(t('删除禁用密钥失败'));
@@ -259,6 +285,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         channel_id: channel.id,
         action: 'delete_key',
         key_index: keyIndex,
+        key_pool_version: keyPoolVersion,
       });
 
       if (res.data.success) {
@@ -266,7 +293,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
         await loadKeyStatus(currentPage, pageSize); // Reload current page
         onRefresh && onRefresh(); // Refresh parent component
       } else {
-        showError(res.data.message);
+        showManageError(res.data);
       }
     } catch (error) {
       showError(t('删除密钥失败'));
@@ -372,10 +399,11 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
       const res = await API.post('/api/channel/multi_key/manage', {
         channel_id: channel.id,
         key_index: keyIndex,
+        key_pool_version: keyPoolVersion,
         action: 'clear_key_cooldown',
       });
       if (!res.data.success) {
-        showError(res.data.message);
+        showManageError(res.data);
         return;
       }
       await loadKeyStatus();
@@ -437,19 +465,14 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
                       : timestamp2string(item.disabled_until)}
                   </div>
                   <div>{item.reason}</div>
-                  {item.scope === 'key' &&
-                    canManageCooldowns && (
-                      <Popconfirm
-                        title={t('Are you sure?')}
-                        onConfirm={() =>
-                          clearKeyCooldown(record.index)
-                        }
-                      >
-                        <Button size='small'>
-                          {t('Clear')}
-                        </Button>
-                      </Popconfirm>
-                    )}
+                  {item.scope === 'key' && canManageCooldowns && (
+                    <Popconfirm
+                      title={t('Are you sure?')}
+                      onConfirm={() => clearKeyCooldown(record.index)}
+                    >
+                      <Button size='small'>{t('Clear')}</Button>
+                    </Popconfirm>
+                  )}
                 </div>
               ))}
             </Space>
@@ -786,6 +809,7 @@ const MultiKeyManageModal = ({ visible, onCancel, channel, onRefresh }) => {
                 }}
                 size='small'
                 bordered={false}
+                key={keyPoolVersion}
                 rowKey='index'
                 scroll={{ x: 'max-content' }}
                 empty={

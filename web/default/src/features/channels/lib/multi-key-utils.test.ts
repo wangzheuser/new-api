@@ -86,25 +86,46 @@ describe('getMultiKeyTestActionIndexes', () => {
       },
     ]
 
-    assert.deepEqual(getMultiKeyTestActionIndexes(results), {
+    const currentResults = results.map((result) => ({
+      ...result,
+      key_pool_version: 'current',
+    }))
+    assert.deepEqual(getMultiKeyTestActionIndexes(currentResults, 'current'), {
       available: [0],
       unavailable: [1, 2, 3, 4, 5, 6, 7, 8],
     })
   })
 
-  it('does not include keys without a completed result', () => {
+  it('ignores failed requests and results from an old pool', () => {
     const results = new Map<number, MultiKeyTestResult>()
     results.set(2, {
       key_index: 2,
+      key_pool_version: 'current',
       success: true,
       classification: 'available',
       tested_at: 1,
     })
-
-    assert.deepEqual(getMultiKeyTestActionIndexes(results.values()), {
-      available: [2],
-      unavailable: [],
+    results.set(9, {
+      key_index: 9,
+      key_pool_version: 'old',
+      success: false,
+      classification: 'auth_failed',
+      tested_at: 1,
     })
+    results.set(13, {
+      key_index: 13,
+      success: false,
+      classification: 'network_error',
+      tested_at: 1,
+    })
+
+    assert.deepEqual(
+      getMultiKeyTestActionIndexes(results.values(), 'current'),
+      {
+        available: [2],
+        unavailable: [],
+      }
+    )
   })
 })
 
@@ -135,7 +156,7 @@ describe('multi-key effective health status', () => {
 })
 
 describe('key and channel cooldowns', () => {
-	it('marks whole-key recovery and does not expose model-only state', () => {
+  it('marks whole-key recovery and does not expose model-only state', () => {
     const key = {
       index: 0,
       status: 1,
@@ -150,7 +171,10 @@ describe('key and channel cooldowns', () => {
         },
       ],
     }
-    assert.equal(getMultiKeyEffectiveStatusConfig(key).label, 'Temporary Disabled')
+    assert.equal(
+      getMultiKeyEffectiveStatusConfig(key).label,
+      'Temporary Disabled'
+    )
     assert.equal(key.status, 1)
     const recovering = {
       ...key,

@@ -88,65 +88,6 @@ func closeActiveChannelWebSockets(channelIDs []int) {
 	service.CloseActiveWebSocketsForChannels(channelIDs, service.ChannelDisabledCloseReason)
 }
 
-func hasEnabledMultiKey(channel *model.Channel) bool {
-	if channel == nil || !channel.ChannelInfo.IsMultiKey {
-		return true
-	}
-	keys := channel.GetKeys()
-	if len(keys) == 0 {
-		return false
-	}
-	for i := range keys {
-		if channel.ChannelInfo.MultiKeyStatusList == nil {
-			return true
-		}
-		if status, ok := channel.ChannelInfo.MultiKeyStatusList[i]; !ok || status == common.ChannelStatusEnabled {
-			return true
-		}
-	}
-	return false
-}
-
-func disableMultiKeyChannelIfUnavailable(channel *model.Channel) bool {
-	if channel == nil || !channel.ChannelInfo.IsMultiKey || hasEnabledMultiKey(channel) {
-		return false
-	}
-	if channel.Status != common.ChannelStatusEnabled {
-		return true
-	}
-	channel.Status = common.ChannelStatusManuallyDisabled
-	info := channel.GetOtherInfo()
-	info["status_reason"] = model.ChannelStatusReasonAllKeysDisabled
-	info["status_time"] = common.GetTimestamp()
-	channel.SetOtherInfo(info)
-	return true
-}
-
-func restoreMultiKeyChannelIfAvailable(channel *model.Channel) {
-	if channel.Status != common.ChannelStatusManuallyDisabled || !hasEnabledMultiKey(channel) {
-		return
-	}
-	info := channel.GetOtherInfo()
-	if info["status_reason"] != model.ChannelStatusReasonAllKeysDisabled {
-		return
-	}
-	channel.Status = common.ChannelStatusEnabled
-	info["status_reason"] = ""
-	info["status_time"] = common.GetTimestamp()
-	channel.SetOtherInfo(info)
-}
-
-// hasManualChannelOverride distinguishes an operator or tag disable from the
-// aggregate status created when every key is disabled.
-func hasManualChannelOverride(channel *model.Channel) bool {
-	if channel == nil || channel.Status != common.ChannelStatusManuallyDisabled {
-		return false
-	}
-	reason := channel.GetOtherInfo()["status_reason"]
-	text, _ := reason.(string)
-	return text != model.ChannelStatusReasonAllKeysDisabled && text != "All keys are manually disabled"
-}
-
 func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
 	if statusFilter == common.ChannelStatusEnabled {
 		return query.Where("status = ?", common.ChannelStatusEnabled)
@@ -1190,6 +1131,69 @@ func prepareMultiKeyUpdate(channel *PatchChannel, originChannel *model.Channel, 
 	return nil
 }
 
+// appendChannelKeys appends only new credentials to the locked pool.
+func appendChannelKeys(channel *PatchChannel, latest *model.Channel) error {
+	existingKeys := latest.GetKeys()
+	originalCount := len(existingKeys)
+	if originalCount == 0 {
+		return nil
+	}
+
+	var newKeys []string
+	channelType := channel.Type
+	if channelType == 0 {
+		channelType = latest.Type
+	}
+	settings := latest.GetOtherSettings()
+	if channel.OtherSettings != "" {
+		settings = channel.GetOtherSettings()
+	}
+	if channelType == constant.ChannelTypeVertexAi && settings.VertexKeyType != dto.VertexKeyTypeAPIKey {
+		if strings.HasPrefix(strings.TrimSpace(channel.Key), "[") {
+			keys, err := getVertexArrayKeys(channel.Key)
+			if err != nil {
+				return common.NewMessage("Failed to parse appended keys: {{error}}", map[string]any{"error": err.Error()})
+			}
+			newKeys = keys
+		} else {
+			newKeys = []string{channel.Key}
+		}
+	} else {
+		newKeys = strings.Split(channel.Key, "\n")
+	}
+
+	seen := make(map[string]struct{}, len(existingKeys)+len(newKeys))
+	for _, key := range existingKeys {
+		seen[strings.TrimSpace(key)] = struct{}{}
+	}
+	for _, key := range newKeys {
+		key = strings.TrimSpace(key)
+		if _, exists := seen[key]; exists || key == "" {
+			continue
+		}
+		seen[key] = struct{}{}
+		existingKeys = append(existingKeys, key)
+	}
+	if len(existingKeys) != originalCount {
+		channel.Key = latest.Key
+		setMultiKeyList(&channel.Channel, existingKeys)
+	} else {
+		channel.Key = ""
+	}
+	return nil
+}
+
+// setMultiKeyList preserves JSON-array pools (including multi-line Vertex credentials).
+func setMultiKeyList(channel *model.Channel, keys []string) {
+	keyList := strings.Join(keys, ",")
+	if strings.HasPrefix(strings.TrimSpace(channel.Key), "[") && json.Valid([]byte("["+keyList+"]")) {
+		channel.Key = "[" + keyList + "]"
+	} else {
+		channel.Key = strings.Join(keys, "\n")
+	}
+	channel.Keys = nil
+}
+
 // normalizeChannelUpdatePayload validates the effective saved-plus-patch channel and copies normalized mutable fields back to the patch.
 func normalizeChannelUpdatePayload(channel *PatchChannel, originChannel *model.Channel, rawBody []byte, requestData map[string]any) error {
 	effectiveChannel := PatchChannel{Channel: *originChannel}
@@ -1294,95 +1298,25 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 
-	clearMultiKeyTemporaryState := false
-	// 处理多key模式下的密钥追加/覆盖逻辑
-	if channel.KeyMode != nil && channel.ChannelInfo.IsMultiKey {
-		switch *channel.KeyMode {
-		case "append":
-			// 追加模式：将新密钥添加到现有密钥列表
-			if originChannel.Key != "" {
-				var newKeys []string
-				var existingKeys []string
-
-				// 解析现有密钥
-				if strings.HasPrefix(strings.TrimSpace(originChannel.Key), "[") {
-					// JSON数组格式
-					var arr []json.RawMessage
-					if err := json.Unmarshal([]byte(strings.TrimSpace(originChannel.Key)), &arr); err == nil {
-						existingKeys = make([]string, len(arr))
-						for i, v := range arr {
-							existingKeys[i] = string(v)
-						}
-					}
-				} else {
-					// 换行分隔格式
-					existingKeys = strings.Split(strings.Trim(originChannel.Key, "\n"), "\n")
-				}
-
-				// 处理 Vertex AI 的特殊情况
-				if channel.Type == constant.ChannelTypeVertexAi && channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
-					// 尝试解析新密钥为JSON数组
-					if strings.HasPrefix(strings.TrimSpace(channel.Key), "[") {
-						array, err := getVertexArrayKeys(channel.Key)
-						if err != nil {
-							common.ApiErrorT(c, "Failed to parse appended keys: {{error}}", map[string]any{"error": err.Error()})
-							return
-						}
-						newKeys = array
-					} else {
-						// 单个JSON密钥
-						newKeys = []string{channel.Key}
-					}
-				} else {
-					// 普通渠道的处理
-					inputKeys := strings.SplitSeq(channel.Key, "\n")
-					for key := range inputKeys {
-						key = strings.TrimSpace(key)
-						if key != "" {
-							newKeys = append(newKeys, key)
-						}
-					}
-				}
-
-				seen := make(map[string]struct{}, len(existingKeys)+len(newKeys))
-				for _, key := range existingKeys {
-					normalized := strings.TrimSpace(key)
-					if normalized == "" {
-						continue
-					}
-					seen[normalized] = struct{}{}
-				}
-				dedupedNewKeys := make([]string, 0, len(newKeys))
-				for _, key := range newKeys {
-					normalized := strings.TrimSpace(key)
-					if normalized == "" {
-						continue
-					}
-					if _, ok := seen[normalized]; ok {
-						continue
-					}
-					seen[normalized] = struct{}{}
-					dedupedNewKeys = append(dedupedNewKeys, normalized)
-				}
-
-				allKeys := append(existingKeys, dedupedNewKeys...)
-				channel.Key = strings.Join(allKeys, "\n")
-			}
-		case "replace":
-			// 覆盖建立新的密钥池，避免旧索引状态误关联到新密钥。
-			channel.ChannelInfo.MultiKeyPollingIndex = 0
-			channel.ChannelInfo.MultiKeyStatusList = nil
-			channel.ChannelInfo.MultiKeyDisabledReason = nil
-			channel.ChannelInfo.MultiKeyDisabledTime = nil
-			clearMultiKeyTemporaryState = true
-		}
-		channel.OtherInfo = originChannel.OtherInfo
-		channel.RecalculateMultiKeyStatus()
-	}
 	_, modelsProvided := requestData["models"]
-	if clearMultiKeyTemporaryState {
-		// 替换密钥池是显式重置；追加仍保留保存时最新的已有密钥状态。
-		err = channel.UpdateWithHealth(modelsProvided)
+	clearMultiKeyTemporaryState := channel.KeyMode != nil && *channel.KeyMode == "replace"
+	if channel.KeyMode != nil || channel.MultiKeyMode != nil {
+		err = channel.UpdateWithKeyEdit(func(latest *model.Channel) error {
+			if err := prepareMultiKeyUpdate(&channel, latest, requestData); err != nil {
+				return err
+			}
+			if channel.KeyMode == nil {
+				return nil
+			}
+			channel.OtherInfo = latest.OtherInfo
+			if *channel.KeyMode == "append" {
+				return appendChannelKeys(&channel, latest)
+			}
+			if strings.TrimSpace(channel.Key) == "" || len(channel.GetKeys()) == 0 {
+				return common.NewMessage("Cannot delete the last key")
+			}
+			return nil
+		}, clearMultiKeyTemporaryState, modelsProvided)
 	} else {
 		err = channel.Update(modelsProvided)
 	}
@@ -1789,17 +1723,21 @@ func CopyChannel(c *gin.Context) {
 
 // MultiKeyManageRequest represents the request for multi-key management operations
 type MultiKeyManageRequest struct {
-	Model     string `json:"model,omitempty"`
-	ChannelId int    `json:"channel_id"`
-	Action    string `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status"
-	KeyIndex  *int   `json:"key_index,omitempty"` // for disable_key, enable_key, and delete_key actions
-	Page      int    `json:"page,omitempty"`      // for get_key_status pagination
-	PageSize  int    `json:"page_size,omitempty"` // for get_key_status pagination
-	Status    *int   `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
+	Model          string `json:"model,omitempty"`
+	ChannelId      int    `json:"channel_id"`
+	Action         string `json:"action"`
+	KeyIndex       *int   `json:"key_index,omitempty"`
+	KeyIndexes     []int  `json:"key_indexes,omitempty"`
+	KeyPoolVersion string `json:"key_pool_version,omitempty"`
+	Page           int    `json:"page,omitempty"`
+	PageSize       int    `json:"page_size,omitempty"`
+	Status         *int   `json:"status,omitempty"`
 }
 
 // MultiKeyStatusResponse represents the response for key status query
 type MultiKeyStatusResponse struct {
+	KeyPoolVersion     string      `json:"key_pool_version"`
+	KeyCount           int         `json:"key_count"`
 	CanManageCooldowns bool        `json:"can_manage_cooldowns"`
 	Keys               []KeyStatus `json:"keys"`
 	Total              int         `json:"total"`
@@ -1826,493 +1764,402 @@ type KeyStatus struct {
 	KeyPreview        string                             `json:"key_preview"` // first 10 chars of key for identification
 }
 
-// ManageMultiKeys handles multi-key management operations
+const multiKeyPoolChangedMessage = "The key pool changed. Refresh the list and test the keys again."
+
+var errMultiKeyPoolChanged = common.NewMessage(multiKeyPoolChangedMessage)
+
+// ManageMultiKeys reads or atomically changes a channel's key pool.
 func ManageMultiKeys(c *gin.Context) {
-	request := MultiKeyManageRequest{}
-	err := c.ShouldBindJSON(&request)
-	if err != nil {
+	var request MultiKeyManageRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-
-	channel, err := model.GetChannelById(request.ChannelId, true)
-	if err != nil {
-		common.ApiErrorT(c, "Channel does not exist")
+	if request.Action == "get_key_status" {
+		markAuditLogged(c)
+		channel, err := model.GetChannelById(request.ChannelId, true)
+		if err != nil {
+			common.ApiErrorT(c, "Channel does not exist")
+			return
+		}
+		if !channel.ChannelInfo.IsMultiKey {
+			common.ApiErrorT(c, "This channel is not in multi-key mode")
+			return
+		}
+		respondMultiKeyStatus(c, channel, request)
 		return
 	}
-
-	if !channel.ChannelInfo.IsMultiKey {
-		common.ApiErrorT(c, "This channel is not in multi-key mode")
-		return
-	}
-	if multiKeyActionRequiresSensitiveWrite(request.Action) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	if multiKeyActionRequiresSensitiveWrite(request.Action) && !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
 		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
 		return
 	}
 
-	// get_key_status 为只读查询，不记录审计；其余为修改操作，记录审计并跳过中间件兜底。
-	if request.Action == "get_key_status" {
+	var result multiKeyManageResult
+	success := false
+	defer func() {
+		const action = "channel.multi_key_manage"
+		params := map[string]any{"action": request.Action, "id": request.ChannelId, "requested_count": result.Requested, "changed_count": result.Changed}
+		auditInfo := &model.AuditRequestInfo{Method: c.Request.Method, Route: c.FullPath(), Path: c.FullPath(), Status: c.Writer.Status(), Success: success}
+		model.RecordOperationAuditLog(c.GetInt("id"), c.GetInt("role"), auditContentEN(action, params), c.ClientIP(), action, params, auditOperatorInfo(c), auditInfo, c)
 		markAuditLogged(c)
-	} else {
-		recordManageAudit(c, "channel.multi_key_manage", map[string]any{
-			"action": request.Action,
-			"id":     channel.Id,
-		})
+	}()
+
+	if request.Action == "clear_key_cooldown" || request.Action == "clear_model_cooldown" {
+		channel, err := model.GetChannelById(request.ChannelId, true)
+		if err == nil {
+			err = request.validatePool(channel)
+		}
+		if err != nil {
+			respondMultiKeyManageError(c, err)
+			return
+		}
+		keys := channel.GetKeys()
+		if request.KeyIndex == nil || *request.KeyIndex < 0 || *request.KeyIndex >= len(keys) {
+			common.ApiErrorT(c, "Key index out of range")
+			return
+		}
+		result.Requested = 1
+		removed, err := service.ClearMultiKeyCooldowns(request.ChannelId, []string{keys[*request.KeyIndex]})
+		if err != nil {
+			respondMultiKeyManageError(c, err)
+			return
+		}
+		if removed {
+			result.Changed = 1
+		}
+		success = true
+		common.ApiSuccess(c, nil)
+		return
 	}
 
-	lock := model.GetChannelPollingLock(channel.Id)
-	lock.Lock()
-	defer lock.Unlock()
+	var keysToClear []string
+	var closeWebSockets bool
+	err := model.UpdateMultiKeyPool(request.ChannelId, func(channel *model.Channel) error {
+		if err := request.validatePool(channel); err != nil {
+			return err
+		}
+		wasEnabled := channel.Status == common.ChannelStatusEnabled
+		var err error
+		keysToClear, err = request.changeKeys(channel, &result)
+		if err == nil {
+			if !channel.HasManualChannelOverride() {
+				channel.RecalculateMultiKeyStatus()
+			}
+			closeWebSockets = wasEnabled && channel.Status != common.ChannelStatusEnabled
+		}
+		return err
+	})
+	if err != nil {
+		result.Changed = 0
+		respondMultiKeyManageError(c, err)
+		return
+	}
+
+	model.InitChannelCache()
+	if closeWebSockets {
+		closeActiveChannelWebSockets([]int{request.ChannelId})
+	}
+	// SQL has committed. Report cache cleanup separately from the durable changes.
+	if len(keysToClear) > 0 && common.RedisEnabled && common.RDB != nil {
+		if _, err := service.ClearMultiKeyCooldowns(request.ChannelId, keysToClear); err != nil {
+			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Key changes were saved, but cooldowns could not be cleared"), gin.H{"data": result})
+			return
+		}
+	}
+
+	success = true
+	switch request.Action {
+	case "delete_disabled_keys":
+		common.ApiSuccessT(c, "Deleted {{count}} auto-disabled keys", result.Changed, map[string]any{"count": result.Changed})
+	case "enable_keys", "disable_keys":
+		common.ApiSuccessT(c, "Changed {{changed}} of {{requested}} keys", result, map[string]any{"changed": result.Changed, "requested": result.Requested})
+	case "disable_key":
+		common.ApiSuccessT(c, "API Key disabled successfully", nil)
+	case "enable_key":
+		common.ApiSuccessT(c, "API Key enabled successfully", nil)
+	case "delete_key":
+		common.ApiSuccessT(c, "API Key deleted successfully", nil)
+	default:
+		common.ApiSuccess(c, result)
+	}
+}
+
+type multiKeyManageResult struct {
+	Requested int `json:"requested_count"`
+	Changed   int `json:"changed_count"` // SQL key changes, or cooldown records removed by a clear action.
+}
+
+func respondMultiKeyManageError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, errMultiKeyPoolChanged):
+		common.ApiErrorStatus(c, http.StatusOK, err, gin.H{"error_code": "key_pool_changed"})
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		common.ApiErrorT(c, "Channel does not exist")
+	default:
+		var message *common.Message
+		if errors.As(err, &message) {
+			common.ApiError(c, err)
+		} else {
+			common.ApiErrorT(c, "Operation failed")
+		}
+	}
+}
+
+func (request MultiKeyManageRequest) validatePool(channel *model.Channel) error {
+	if !channel.ChannelInfo.IsMultiKey {
+		return common.NewMessage("This channel is not in multi-key mode")
+	}
+	batch := request.Action == "enable_keys" || request.Action == "disable_keys"
+	if (batch || request.KeyPoolVersion != "") && request.KeyPoolVersion != channel.KeyPoolVersion() {
+		return errMultiKeyPoolChanged
+	}
+	return nil
+}
+
+func (request MultiKeyManageRequest) changeKeys(channel *model.Channel, result *multiKeyManageResult) ([]string, error) {
+	keys := channel.GetKeys()
+	info := &channel.ChannelInfo
+	indexes := make(map[int]struct{})
+	switch request.Action {
+	case "enable_key", "disable_key", "delete_key":
+		if request.KeyIndex == nil || *request.KeyIndex < 0 || *request.KeyIndex >= len(keys) {
+			return nil, common.NewMessage("Key index out of range")
+		}
+		indexes[*request.KeyIndex] = struct{}{}
+	case "enable_keys", "disable_keys":
+		if len(request.KeyIndexes) == 0 {
+			return nil, common.NewMessage("No keys selected")
+		}
+		for _, index := range request.KeyIndexes {
+			if index < 0 || index >= len(keys) {
+				return nil, common.NewMessage("Key index out of range")
+			}
+			indexes[index] = struct{}{}
+		}
+	case "enable_all_keys", "disable_all_keys", "delete_disabled_keys":
+		for index := range keys {
+			status := info.MultiKeyStatusList[index]
+			if request.Action == "enable_all_keys" ||
+				(request.Action == "disable_all_keys" && (status == 0 || status == common.ChannelStatusEnabled)) ||
+				(request.Action == "delete_disabled_keys" && status == common.ChannelStatusAutoDisabled) {
+				indexes[index] = struct{}{}
+			}
+		}
+	default:
+		return nil, common.NewMessage("Unsupported operation")
+	}
+	result.Requested = len(indexes)
+	keysToClear := make([]string, 0, len(indexes))
+	for index := range indexes {
+		keysToClear = append(keysToClear, keys[index])
+	}
 
 	switch request.Action {
-	case "clear_key_cooldown", "clear_model_cooldown":
-		if request.KeyIndex == nil || *request.KeyIndex < 0 || *request.KeyIndex >= len(channel.GetKeys()) {
-			common.ApiError(c, fmt.Errorf("invalid key index"))
-			return
+	case "delete_key", "delete_disabled_keys":
+		if len(indexes) == 0 {
+			return nil, common.NewMessage("No auto-disabled keys to delete")
 		}
-		if err := service.ClearMultiKeyModelCooldown(channel.Id, channel.GetKeys()[*request.KeyIndex], ""); err != nil {
-			common.ApiError(c, err)
-			return
+		if len(indexes) == len(keys) {
+			return nil, common.NewMessage("Cannot delete the last key")
 		}
-		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
-		return
-	case "get_key_status":
-		keys := channel.GetKeys()
-
-		// Default pagination parameters
-		page := request.Page
-		pageSize := request.PageSize
-		if page <= 0 {
-			page = 1
-		}
-		if pageSize <= 0 {
-			pageSize = 50 // Default page size
-		}
-
-		// Statistics for all keys (unchanged by filtering)
-		var enabledCount, manualDisabledCount, autoDisabledCount, temporaryDisabledCount int
-		temporaryStatus := service.LoadMultiKeyTemporaryDisableInfo(channel)
-
-		// Build all key status data first
-		var allKeyStatusList []KeyStatus
-		for i, key := range keys {
-			status := 1 // default enabled
-			effectiveStatus := "enabled"
-			var disabledTime int64
-			var disabledUntil int64
-			var lastStatusCode int
-			var reason string
-
-			if channel.ChannelInfo.MultiKeyStatusList != nil {
-				if s, exists := channel.ChannelInfo.MultiKeyStatusList[i]; exists {
-					status = s
-				}
+		remaining := make([]string, 0, len(keys)-len(indexes))
+		statuses := make(map[int]int)
+		reasons := make(map[int]string)
+		times := make(map[int]int64)
+		for index, key := range keys {
+			if _, remove := indexes[index]; remove {
+				continue
 			}
-
-			if status == common.ChannelStatusEnabled {
-				if info, cooling := temporaryStatus[i]; cooling {
-					effectiveStatus = "temporary_disabled"
-					disabledUntil = info.DisabledUntil
-					lastStatusCode = info.StatusCode
-					reason = info.Reason
-					temporaryDisabledCount++
-				} else {
-					enabledCount++
-				}
+			newIndex := len(remaining)
+			if status, ok := info.MultiKeyStatusList[index]; ok {
+				statuses[newIndex] = status
 			}
-
-			// Count persisted disabled states for compatibility.
-			switch status {
-			case common.ChannelStatusManuallyDisabled:
-				effectiveStatus = "manual_disabled"
-				manualDisabledCount++
-			case common.ChannelStatusAutoDisabled:
-				effectiveStatus = "auto_disabled"
-				autoDisabledCount++
+			if reason, ok := info.MultiKeyDisabledReason[index]; ok {
+				reasons[newIndex] = reason
 			}
-
-			if status != 1 {
-				if channel.ChannelInfo.MultiKeyDisabledTime != nil {
-					disabledTime = channel.ChannelInfo.MultiKeyDisabledTime[i]
-				}
-				if channel.ChannelInfo.MultiKeyDisabledReason != nil {
-					reason = channel.ChannelInfo.MultiKeyDisabledReason[i]
-				}
-				if status == common.ChannelStatusAutoDisabled {
-					_, _ = fmt.Sscanf(reason, "status_code=%d", &lastStatusCode)
-				}
+			if disabledAt, ok := info.MultiKeyDisabledTime[index]; ok {
+				times[newIndex] = disabledAt
 			}
-
-			// Create key preview (first 10 chars)
-			keyPreview := key
-			if len(key) > 10 {
-				keyPreview = key[:10] + "..."
+			remaining = append(remaining, key)
+		}
+		setMultiKeyList(channel, remaining)
+		info.MultiKeySize = len(remaining)
+		info.MultiKeyStatusList = statuses
+		info.MultiKeyDisabledReason = reasons
+		info.MultiKeyDisabledTime = times
+		result.Changed = len(indexes)
+	case "disable_key", "disable_keys", "disable_all_keys":
+		if request.Action == "disable_all_keys" && len(indexes) == 0 {
+			return nil, common.NewMessage("No keys to disable")
+		}
+		if info.MultiKeyStatusList == nil {
+			info.MultiKeyStatusList = make(map[int]int)
+		}
+		if info.MultiKeyDisabledTime == nil {
+			info.MultiKeyDisabledTime = make(map[int]int64)
+		}
+		if info.MultiKeyDisabledReason == nil {
+			info.MultiKeyDisabledReason = make(map[int]string)
+		}
+		now := common.GetTimestamp()
+		for index := range indexes {
+			if info.MultiKeyStatusList[index] != common.ChannelStatusManuallyDisabled {
+				info.MultiKeyStatusList[index] = common.ChannelStatusManuallyDisabled
+				info.MultiKeyDisabledReason[index] = "manual operation"
+				info.MultiKeyDisabledTime[index] = now
+				result.Changed++
 			}
-
-			allKeyStatusList = append(allKeyStatusList, KeyStatus{
-				Index:             i,
-				Cooldowns:         service.LoadMultiKeyCooldowns(channel.Id, key),
-				Status:            status,
-				EffectiveStatus:   effectiveStatus,
-				TemporaryDisabled: effectiveStatus == "temporary_disabled",
-				DisabledTime:      disabledTime,
-				DisabledUntil:     disabledUntil,
-				LastStatusCode:    lastStatusCode,
-				Reason:            reason,
-				KeyPreview:        keyPreview,
-			})
 		}
-
-		// Apply status filter if specified
-		var filteredKeyStatusList []KeyStatus
-		if request.Status != nil {
-			for _, keyStatus := range allKeyStatusList {
-				if keyStatus.Status == *request.Status {
-					filteredKeyStatusList = append(filteredKeyStatusList, keyStatus)
-				}
+	default:
+		for index := range indexes {
+			if status := info.MultiKeyStatusList[index]; status != 0 && status != common.ChannelStatusEnabled {
+				result.Changed++
 			}
-		} else {
-			filteredKeyStatusList = allKeyStatusList
+			delete(info.MultiKeyStatusList, index)
+			delete(info.MultiKeyDisabledTime, index)
+			delete(info.MultiKeyDisabledReason, index)
 		}
+	}
+	return keysToClear, nil
+}
 
-		// Calculate pagination based on filtered results
-		filteredTotal := len(filteredKeyStatusList)
-		totalPages := (filteredTotal + pageSize - 1) / pageSize
-		if totalPages == 0 {
-			totalPages = 1
-		}
-		if page > totalPages {
-			page = totalPages
-		}
+func respondMultiKeyStatus(c *gin.Context, channel *model.Channel, request MultiKeyManageRequest) {
+	keys := channel.GetKeys()
 
-		// Calculate range for current page
-		start := (page - 1) * pageSize
-		end := min(start+pageSize, filteredTotal)
+	// Default pagination parameters
+	page := request.Page
+	pageSize := request.PageSize
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 50 // Default page size
+	}
 
-		// Get the page data
-		var pageKeyStatusList []KeyStatus
-		if start < filteredTotal {
-			pageKeyStatusList = filteredKeyStatusList[start:end]
-		}
+	// Statistics for all keys (unchanged by filtering)
+	var enabledCount, manualDisabledCount, autoDisabledCount, temporaryDisabledCount int
+	temporaryStatus := service.LoadMultiKeyTemporaryDisableInfo(channel)
 
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "",
-			"data": MultiKeyStatusResponse{
-				Keys:                   pageKeyStatusList,
-				CanManageCooldowns:     authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite),
-				Total:                  filteredTotal, // Total of filtered results
-				Page:                   page,
-				PageSize:               pageSize,
-				TotalPages:             totalPages,
-				EnabledCount:           enabledCount,        // Overall statistics
-				ManualDisabledCount:    manualDisabledCount, // Overall statistics
-				AutoDisabledCount:      autoDisabledCount,   // Overall statistics
-				TemporaryDisabledCount: temporaryDisabledCount,
-			},
-		})
-		return
+	// Build all key status data first
+	var allKeyStatusList []KeyStatus
+	for i, key := range keys {
+		status := 1 // default enabled
+		effectiveStatus := "enabled"
+		var disabledTime int64
+		var disabledUntil int64
+		var lastStatusCode int
+		var reason string
 
-	case "disable_key":
-		if request.KeyIndex == nil {
-			common.ApiErrorT(c, "No key index specified to disable")
-			return
-		}
-
-		keyIndex := *request.KeyIndex
-		if keyIndex < 0 || keyIndex >= channel.ChannelInfo.MultiKeySize {
-			common.ApiErrorT(c, "Key index out of range")
-			return
-		}
-
-		if channel.ChannelInfo.MultiKeyStatusList == nil {
-			channel.ChannelInfo.MultiKeyStatusList = make(map[int]int)
-		}
-		if channel.ChannelInfo.MultiKeyDisabledTime == nil {
-			channel.ChannelInfo.MultiKeyDisabledTime = make(map[int]int64)
-		}
-		if channel.ChannelInfo.MultiKeyDisabledReason == nil {
-			channel.ChannelInfo.MultiKeyDisabledReason = make(map[int]string)
-		}
-
-		channel.ChannelInfo.MultiKeyStatusList[keyIndex] = common.ChannelStatusManuallyDisabled
-		channel.ChannelInfo.MultiKeyDisabledTime[keyIndex] = common.GetTimestamp()
-		channel.ChannelInfo.MultiKeyDisabledReason[keyIndex] = "manual operation"
-		if !hasManualChannelOverride(channel) {
-			channel.RecalculateMultiKeyStatus()
-		}
-
-		err = channel.UpdateWithHealth()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		model.InitChannelCache()
-		service.ClearMultiKeyTemporaryDisable(channel.Id, channel.GetKeys()[keyIndex])
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "密钥已禁用",
-		})
-		return
-
-	case "enable_key":
-		if request.KeyIndex == nil {
-			common.ApiErrorT(c, "No key index specified to enable")
-			return
-		}
-
-		keyIndex := *request.KeyIndex
-		if keyIndex < 0 || keyIndex >= channel.ChannelInfo.MultiKeySize {
-			common.ApiErrorT(c, "Key index out of range")
-			return
-		}
-
-		// 从状态列表中删除该密钥的记录，使其回到默认启用状态
 		if channel.ChannelInfo.MultiKeyStatusList != nil {
-			delete(channel.ChannelInfo.MultiKeyStatusList, keyIndex)
-		}
-		if channel.ChannelInfo.MultiKeyDisabledTime != nil {
-			delete(channel.ChannelInfo.MultiKeyDisabledTime, keyIndex)
-		}
-		if channel.ChannelInfo.MultiKeyDisabledReason != nil {
-			delete(channel.ChannelInfo.MultiKeyDisabledReason, keyIndex)
-		}
-		if !hasManualChannelOverride(channel) {
-			channel.RecalculateMultiKeyStatus()
-		}
-
-		err = channel.UpdateWithHealth()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-
-		model.InitChannelCache()
-		service.ClearMultiKeyTemporaryDisable(channel.Id, channel.GetKeys()[keyIndex])
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "密钥已启用",
-		})
-		return
-
-	case "enable_all_keys":
-		// 清空所有禁用状态，使所有密钥回到默认启用状态
-		var enabledCount int
-		if channel.ChannelInfo.MultiKeyStatusList != nil {
-			enabledCount = len(channel.ChannelInfo.MultiKeyStatusList)
-		}
-
-		channel.ChannelInfo.MultiKeyStatusList = make(map[int]int)
-		channel.ChannelInfo.MultiKeyDisabledTime = make(map[int]int64)
-		channel.ChannelInfo.MultiKeyDisabledReason = make(map[int]string)
-		if !hasManualChannelOverride(channel) {
-			channel.RecalculateMultiKeyStatus()
-		}
-
-		err = channel.UpdateWithHealth()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-
-		model.InitChannelCache()
-		service.ClearAllMultiKeyTemporaryDisable(channel.Id)
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": fmt.Sprintf("已启用 %d 个密钥", enabledCount),
-		})
-		return
-
-	case "disable_all_keys":
-		// 禁用所有启用的密钥
-		if channel.ChannelInfo.MultiKeyStatusList == nil {
-			channel.ChannelInfo.MultiKeyStatusList = make(map[int]int)
-		}
-		if channel.ChannelInfo.MultiKeyDisabledTime == nil {
-			channel.ChannelInfo.MultiKeyDisabledTime = make(map[int]int64)
-		}
-		if channel.ChannelInfo.MultiKeyDisabledReason == nil {
-			channel.ChannelInfo.MultiKeyDisabledReason = make(map[int]string)
-		}
-
-		var disabledCount int
-		for i := 0; i < channel.ChannelInfo.MultiKeySize; i++ {
-			status := common.ChannelStatusEnabled
 			if s, exists := channel.ChannelInfo.MultiKeyStatusList[i]; exists {
 				status = s
 			}
+		}
 
-			// 只禁用当前启用的密钥
-			if status == common.ChannelStatusEnabled {
-				channel.ChannelInfo.MultiKeyStatusList[i] = common.ChannelStatusManuallyDisabled
-				disabledCount++
+		if status == common.ChannelStatusEnabled {
+			if info, cooling := temporaryStatus[i]; cooling {
+				effectiveStatus = "temporary_disabled"
+				disabledUntil = info.DisabledUntil
+				lastStatusCode = info.StatusCode
+				reason = info.Reason
+				temporaryDisabledCount++
+			} else {
+				enabledCount++
 			}
 		}
 
-		if disabledCount == 0 {
-			common.ApiErrorT(c, "No keys to disable")
-			return
-		}
-		channel.RecalculateMultiKeyStatus()
-
-		err = channel.UpdateWithHealth()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		model.InitChannelCache()
-		service.ClearAllMultiKeyTemporaryDisable(channel.Id)
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": fmt.Sprintf("已禁用 %d 个密钥", disabledCount),
-		})
-		return
-
-	case "delete_key":
-		if request.KeyIndex == nil {
-			common.ApiErrorT(c, "No key index specified to delete")
-			return
+		// Count persisted disabled states for compatibility.
+		switch status {
+		case common.ChannelStatusManuallyDisabled:
+			effectiveStatus = "manual_disabled"
+			manualDisabledCount++
+		case common.ChannelStatusAutoDisabled:
+			effectiveStatus = "auto_disabled"
+			autoDisabledCount++
 		}
 
-		keyIndex := *request.KeyIndex
-		if keyIndex < 0 || keyIndex >= channel.ChannelInfo.MultiKeySize {
-			common.ApiErrorT(c, "Key index out of range")
-			return
-		}
-
-		keys := channel.GetKeys()
-		var remainingKeys []string
-		var newStatusList = make(map[int]int)
-		var newDisabledTime = make(map[int]int64)
-		var newDisabledReason = make(map[int]string)
-
-		newIndex := 0
-		for i, key := range keys {
-			// 跳过要删除的密钥
-			if i == keyIndex {
-				continue
-			}
-
-			remainingKeys = append(remainingKeys, key)
-
-			// 保留其他密钥的状态信息，重新索引
-			if channel.ChannelInfo.MultiKeyStatusList != nil {
-				if status, exists := channel.ChannelInfo.MultiKeyStatusList[i]; exists && status != 1 {
-					newStatusList[newIndex] = status
-				}
-			}
+		if status != 1 {
 			if channel.ChannelInfo.MultiKeyDisabledTime != nil {
-				if t, exists := channel.ChannelInfo.MultiKeyDisabledTime[i]; exists {
-					newDisabledTime[newIndex] = t
-				}
+				disabledTime = channel.ChannelInfo.MultiKeyDisabledTime[i]
 			}
 			if channel.ChannelInfo.MultiKeyDisabledReason != nil {
-				if r, exists := channel.ChannelInfo.MultiKeyDisabledReason[i]; exists {
-					newDisabledReason[newIndex] = r
-				}
+				reason = channel.ChannelInfo.MultiKeyDisabledReason[i]
 			}
-			newIndex++
+			if status == common.ChannelStatusAutoDisabled {
+				_, _ = fmt.Sscanf(reason, "status_code=%d", &lastStatusCode)
+			}
 		}
 
-		if len(remainingKeys) == 0 {
-			common.ApiErrorT(c, "Cannot delete the last key")
-			return
+		// Create key preview (first 10 chars)
+		keyPreview := key
+		if len(key) > 10 {
+			keyPreview = key[:10] + "..."
 		}
 
-		// Update channel with remaining keys
-		channel.Key = strings.Join(remainingKeys, "\n")
-		channel.ChannelInfo.MultiKeySize = len(remainingKeys)
-		channel.ChannelInfo.MultiKeyStatusList = newStatusList
-		channel.ChannelInfo.MultiKeyDisabledTime = newDisabledTime
-		channel.ChannelInfo.MultiKeyDisabledReason = newDisabledReason
-
-		shouldCloseWebSocket := disableMultiKeyChannelIfUnavailable(channel)
-		err = channel.UpdateWithHealth()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		model.InitChannelCache()
-		if shouldCloseWebSocket {
-			closeActiveChannelWebSockets([]int{channel.Id})
-		}
-		service.ClearMultiKeyTemporaryDisable(channel.Id, keys[keyIndex])
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "密钥已删除",
+		allKeyStatusList = append(allKeyStatusList, KeyStatus{
+			Index:             i,
+			Cooldowns:         service.LoadMultiKeyCooldowns(channel.Id, key),
+			Status:            status,
+			EffectiveStatus:   effectiveStatus,
+			TemporaryDisabled: effectiveStatus == "temporary_disabled",
+			DisabledTime:      disabledTime,
+			DisabledUntil:     disabledUntil,
+			LastStatusCode:    lastStatusCode,
+			Reason:            reason,
+			KeyPreview:        keyPreview,
 		})
-		return
-
-	case "delete_disabled_keys":
-		keys := channel.GetKeys()
-		var remainingKeys []string
-		var deletedCount int
-		var newStatusList = make(map[int]int)
-		var newDisabledTime = make(map[int]int64)
-		var newDisabledReason = make(map[int]string)
-
-		newIndex := 0
-		for i, key := range keys {
-			status := 1 // default enabled
-			if channel.ChannelInfo.MultiKeyStatusList != nil {
-				if s, exists := channel.ChannelInfo.MultiKeyStatusList[i]; exists {
-					status = s
-				}
-			}
-
-			// 只删除自动禁用（status == 3）的密钥，保留启用（status == 1）和手动禁用（status == 2）的密钥
-			if status == 3 {
-				deletedCount++
-			} else {
-				remainingKeys = append(remainingKeys, key)
-				// 保留非自动禁用密钥的状态信息，重新索引
-				if status != 1 {
-					newStatusList[newIndex] = status
-					if channel.ChannelInfo.MultiKeyDisabledTime != nil {
-						if t, exists := channel.ChannelInfo.MultiKeyDisabledTime[i]; exists {
-							newDisabledTime[newIndex] = t
-						}
-					}
-					if channel.ChannelInfo.MultiKeyDisabledReason != nil {
-						if r, exists := channel.ChannelInfo.MultiKeyDisabledReason[i]; exists {
-							newDisabledReason[newIndex] = r
-						}
-					}
-				}
-				newIndex++
-			}
-		}
-
-		if deletedCount == 0 {
-			common.ApiErrorT(c, "No auto-disabled keys to delete")
-			return
-		}
-
-		// Update channel with remaining keys
-		channel.Key = strings.Join(remainingKeys, "\n")
-		channel.ChannelInfo.MultiKeySize = len(remainingKeys)
-		channel.ChannelInfo.MultiKeyStatusList = newStatusList
-		channel.ChannelInfo.MultiKeyDisabledTime = newDisabledTime
-		channel.ChannelInfo.MultiKeyDisabledReason = newDisabledReason
-
-		shouldCloseWebSocket := disableMultiKeyChannelIfUnavailable(channel)
-		err = channel.UpdateWithHealth()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		model.InitChannelCache()
-		if shouldCloseWebSocket {
-			closeActiveChannelWebSockets([]int{channel.Id})
-		}
-		common.ApiSuccessT(c, "Deleted {{count}} auto-disabled keys", deletedCount, map[string]any{"count": deletedCount})
-		return
-
-	default:
-		common.ApiErrorT(c, "Unsupported operation")
-		return
 	}
+
+	// Apply status filter if specified
+	var filteredKeyStatusList []KeyStatus
+	if request.Status != nil {
+		for _, keyStatus := range allKeyStatusList {
+			if keyStatus.Status == *request.Status {
+				filteredKeyStatusList = append(filteredKeyStatusList, keyStatus)
+			}
+		}
+	} else {
+		filteredKeyStatusList = allKeyStatusList
+	}
+
+	// Calculate pagination based on filtered results
+	filteredTotal := len(filteredKeyStatusList)
+	totalPages := (filteredTotal + pageSize - 1) / pageSize
+	if totalPages == 0 {
+		totalPages = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+
+	// Calculate range for current page
+	start := (page - 1) * pageSize
+	end := min(start+pageSize, filteredTotal)
+
+	// Get the page data
+	var pageKeyStatusList []KeyStatus
+	if start < filteredTotal {
+		pageKeyStatusList = filteredKeyStatusList[start:end]
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data": MultiKeyStatusResponse{
+			Keys:                   pageKeyStatusList,
+			KeyPoolVersion:         channel.KeyPoolVersion(),
+			KeyCount:               len(keys),
+			CanManageCooldowns:     authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite),
+			Total:                  filteredTotal, // Total of filtered results
+			Page:                   page,
+			PageSize:               pageSize,
+			TotalPages:             totalPages,
+			EnabledCount:           enabledCount,        // Overall statistics
+			ManualDisabledCount:    manualDisabledCount, // Overall statistics
+			AutoDisabledCount:      autoDisabledCount,   // Overall statistics
+			TemporaryDisabledCount: temporaryDisabledCount,
+		},
+	})
 }
 
 func multiKeyActionRequiresSensitiveWrite(action string) bool {

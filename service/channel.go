@@ -61,7 +61,7 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 
 // EnableChannel enables one channel or multi-key entry and reports whether its state changed.
 func EnableChannel(channelId int, usingKey string, channelName string) bool {
-	success := model.UpdateChannelStatus(channelId, usingKey, common.ChannelStatusEnabled, "")
+	success := model.RecoverAutoDisabledChannel(channelId, usingKey)
 	if success {
 		if usingKey == "" {
 			ClearChannelTemporaryAutoDisable(channelId)

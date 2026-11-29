@@ -18,6 +18,7 @@ type MultiKeyTestRunState = 'idle' | 'running' | 'completed' | 'stopped'
 type UseMultiKeyTestOptions = {
   channelId: number
   open: boolean
+  keyPoolVersion: string
 }
 
 /** Coordinates targeted key tests while keeping results local to the dialog session. */
@@ -41,8 +42,17 @@ export function useMultiKeyTest(options: UseMultiKeyTestOptions) {
       setTestingKeys((current) => new Set(current).add(keyIndex))
       let result: MultiKeyTestResult
       try {
-        const response = await testMultiKey(options.channelId, keyIndex)
-        result = { ...response, key_index: keyIndex, tested_at: Date.now() }
+        const response = await testMultiKey(
+          options.channelId,
+          keyIndex,
+          options.keyPoolVersion
+        )
+        result = {
+          ...response,
+          classification: response.classification || 'configuration_error',
+          key_index: keyIndex,
+          tested_at: Date.now(),
+        }
       } catch (error: unknown) {
         result = {
           key_index: keyIndex,
@@ -65,7 +75,7 @@ export function useMultiKeyTest(options: UseMultiKeyTestOptions) {
         }
       }
     },
-    [options.channelId]
+    [options.channelId, options.keyPoolVersion]
   )
 
   const testKey = useCallback(

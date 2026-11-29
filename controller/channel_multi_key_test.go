@@ -7,16 +7,19 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestMultiKeyEnableRestoresOnlyExhaustedChannels(t *testing.T) {
+func TestMultiKeyManagement(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	previousMaster, previousCache, previousRedis, previousSQLite := common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath
@@ -47,6 +50,144 @@ func TestMultiKeyEnableRestoresOnlyExhaustedChannels(t *testing.T) {
 	var version string
 	require.NoError(t, database.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database=%s version=%s", common.MainDatabaseType(), version)
+
+	t.Run("concurrent actions and pool changes", func(t *testing.T) {
+		ch := &model.Channel{Name: t.Name(), Type: 1, Key: "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM\nN\nO\nP",
+			Status: common.ChannelStatusEnabled, Models: "test-model", Group: "default",
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 16, MultiKeyMode: constant.MultiKeyModePolling}}
+		require.NoError(t, ch.Insert())
+		t.Cleanup(func() { require.NoError(t, ch.Delete()) })
+		newRequest := func(handler gin.HandlerFunc, method, path, body string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("id", root.Id)
+			c.Set("role", common.RoleRootUser)
+			c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			handler(c)
+			return w
+		}
+		type response struct {
+			Success bool   `json:"success"`
+			Error   string `json:"error_code"`
+			Data    struct {
+				multiKeyManageResult
+				KeyCount       int    `json:"key_count"`
+				KeyPoolVersion string `json:"key_pool_version"`
+			} `json:"data"`
+		}
+		parse := func(w *httptest.ResponseRecorder) response {
+			t.Helper()
+			var result response
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+			return result
+		}
+		manage := func(action, fields string) *httptest.ResponseRecorder {
+			return newRequest(ManageMultiKeys, "POST", "/api/channel/multi_key/manage",
+				fmt.Sprintf(`{"channel_id":%d,"action":%q%s}`, ch.Id, action, fields))
+		}
+		load := func() *model.Channel {
+			t.Helper()
+			channel, err := model.GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			return channel
+		}
+		list := parse(manage("get_key_status", `,"page":2,"page_size":10`))
+		require.True(t, list.Success)
+		assert.Equal(t, 16, list.Data.KeyCount)
+		require.NotEmpty(t, list.Data.KeyPoolVersion)
+		versionField := fmt.Sprintf(`,"key_pool_version":%q`, list.Data.KeyPoolVersion)
+
+		batch := parse(manage("disable_keys", versionField+`,"key_indexes":[1,9,13,1]`))
+		require.True(t, batch.Success)
+		assert.Equal(t, multiKeyManageResult{Requested: 3, Changed: 3}, batch.Data.multiKeyManageResult)
+		assert.Len(t, load().ChannelInfo.MultiKeyStatusList, 3)
+		require.False(t, parse(manage("enable_keys", versionField+`,"key_indexes":[1,16]`)).Success)
+		assert.Len(t, load().ChannelInfo.MultiKeyStatusList, 3)
+		batch = parse(manage("enable_keys", versionField+`,"key_indexes":[1,9,13]`))
+		require.True(t, batch.Success)
+		assert.Equal(t, multiKeyManageResult{Requested: 3, Changed: 3}, batch.Data.multiKeyManageResult)
+		assert.Empty(t, load().ChannelInfo.MultiKeyStatusList)
+
+		var group sync.WaitGroup
+		writes := make(chan *httptest.ResponseRecorder, 3)
+		start := make(chan struct{})
+		for _, index := range []int{1, 9, 13} {
+			group.Go(func() {
+				<-start
+				writes <- manage("disable_key", fmt.Sprintf(`,"key_index":%d`, index))
+			})
+		}
+		close(start)
+		group.Wait()
+		close(writes)
+		for w := range writes {
+			require.True(t, parse(w).Success, w.Body.String())
+		}
+		assert.Equal(t, map[int]int{1: 2, 9: 2, 13: 2}, load().ChannelInfo.MultiKeyStatusList)
+		// An in-flight poll must skip the now-disabled key and keep its metadata.
+		exclusions := map[int]struct{}{0: {}}
+		_, index, selectionErr := ch.GetNextEnabledKeyExcluding(exclusions)
+		require.Nil(t, selectionErr)
+		assert.Equal(t, 2, index)
+		assert.Equal(t, "manual operation", load().ChannelInfo.MultiKeyDisabledReason[1])
+
+		require.True(t, parse(manage("delete_key", versionField+`,"key_index":0`)).Success)
+		stale := parse(manage("enable_key", versionField+`,"key_index":1`))
+		require.False(t, stale.Success)
+		assert.Equal(t, "key_pool_changed", stale.Error)
+		staleTest := parse(newRequest(func(c *gin.Context) {
+			c.AddParam("id", fmt.Sprint(ch.Id))
+			TestChannel(c)
+		}, "GET", "/api/channel/test?key_index=1&key_pool_version="+list.Data.KeyPoolVersion, ""))
+		assert.False(t, staleTest.Success)
+		assert.Equal(t, "key_pool_changed", staleTest.Error)
+		saved := load()
+		assert.Equal(t, "B", saved.GetKeys()[0])
+		assert.Equal(t, common.ChannelStatusManuallyDisabled, saved.ChannelInfo.MultiKeyStatusList[0])
+		assert.Equal(t, "manual operation", saved.ChannelInfo.MultiKeyDisabledReason[0])
+		assert.Positive(t, saved.ChannelInfo.MultiKeyDisabledTime[0])
+
+		appends := make(chan *httptest.ResponseRecorder, 2)
+		start = make(chan struct{})
+		for _, key := range []string{"Q", "R"} {
+			group.Go(func() {
+				<-start
+				appends <- newRequest(UpdateChannel, "PUT", "/api/channel/",
+					fmt.Sprintf(`{"id":%d,"key_mode":"append","key":%q}`, ch.Id, key))
+			})
+		}
+		close(start)
+		group.Wait()
+		close(appends)
+		for w := range appends {
+			require.True(t, parse(w).Success, w.Body.String())
+		}
+		saved = load()
+		require.Len(t, saved.GetKeys(), 17)
+		assert.NotContains(t, saved.GetKeys(), "A")
+		assert.ElementsMatch(t, []string{"Q", "R"}, saved.GetKeys()[15:])
+		require.True(t, model.UpdateChannelStatus(ch.Id, "C", common.ChannelStatusAutoDisabled, "expired"))
+		require.True(t, parse(manage("disable_key", `,"key_index":1`)).Success)
+		assert.False(t, model.RecoverAutoDisabledChannel(ch.Id, "C"))
+		assert.Equal(t, common.ChannelStatusManuallyDisabled, load().ChannelInfo.MultiKeyStatusList[1])
+
+		require.True(t, parse(manage("enable_all_keys", "")).Success)
+		for _, key := range load().GetKeys() {
+			require.True(t, model.UpdateChannelStatus(ch.Id, key, common.ChannelStatusAutoDisabled, "expired"))
+		}
+		require.False(t, parse(manage("delete_disabled_keys", "")).Success)
+		saved = load()
+		assert.Len(t, saved.GetKeys(), 17)
+		assert.Len(t, saved.ChannelInfo.MultiKeyStatusList, 17)
+		assert.Equal(t, common.ChannelStatusAutoDisabled, saved.Status)
+		var ability model.Ability
+		require.NoError(t, database.Where("channel_id = ?", ch.Id).First(&ability).Error)
+		assert.False(t, ability.Enabled)
+		var rejectedAudit model.AuditLog
+		require.NoError(t, database.Where("action = ? AND success = ?", "channel.multi_key_manage", false).Last(&rejectedAudit).Error)
+		assert.False(t, rejectedAudit.Success)
+	})
 
 	for _, cacheEnabled := range []bool{false, true} {
 		for _, action := range []string{"enable_key", "enable_all_keys"} {

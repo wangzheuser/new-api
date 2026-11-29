@@ -417,6 +417,7 @@ export type MultiKeyTestClassification =
 
 export interface MultiKeyTestResult {
   key_index: number
+  key_pool_version?: string
   success: boolean
   classification: MultiKeyTestClassification
   http_status?: number
@@ -438,23 +439,31 @@ export type MultiKeyConfirmAction = {
     | 'enable-available'
   keyIndex?: number
   keyIndexes?: number[]
+  keyPoolVersion?: string
 }
 
-export interface MultiKeyStatusResponse {
+export interface MultiKeyManageResponse<T> {
   success: boolean
   message?: string
-  data?: {
-    keys: KeyStatus[]
-    total: number
-    page: number
-    page_size: number
-    total_pages: number
-    enabled_count: number
-    manual_disabled_count: number
-    auto_disabled_count: number
-    temporary_disabled_count: number
-  }
+  message_key?: string
+  message_params?: Record<string, unknown>
+  error_code?: string
+  data?: T
 }
+
+export type MultiKeyStatusResponse = MultiKeyManageResponse<{
+  key_count: number
+  key_pool_version: string
+  keys: KeyStatus[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+  enabled_count: number
+  manual_disabled_count: number
+  auto_disabled_count: number
+  temporary_disabled_count: number
+}>
 
 // ============================================================================
 // API Request Parameters
@@ -512,11 +521,15 @@ export interface MultiKeyManageParams {
     | 'clear_key_cooldown'
     | 'disable_key'
     | 'enable_key'
+    | 'enable_keys'
+    | 'disable_keys'
     | 'enable_all_keys'
     | 'disable_all_keys'
     | 'delete_key'
     | 'delete_disabled_keys'
   key_index?: number
+  key_indexes?: number[]
+  key_pool_version?: string
   page?: number
   page_size?: number
   status?: number // 1=enabled, 2=manual_disabled, 3=auto_disabled

@@ -23,13 +23,24 @@ var channelsIDM map[int]*Channel                     // all channels include dis
 // path-aware selection avoids re-parsing JSON per request. Refreshed on full sync.
 var channel2advancedCustomConfig map[int]*dto.AdvancedCustomConfig
 var channelSyncLock sync.RWMutex
+var channelCacheBuildLock sync.Mutex
 
 func InitChannelCache() {
-	if !common.MemoryCacheEnabled {
-		InvalidatePricingCache()
-		rebuildTaskAliasView()
-		return
+	if common.MemoryCacheEnabled {
+		reloadChannelCache()
 	}
+	// Pricing reads the channel cache while holding its own lock.
+	InvalidatePricingCache()
+	rebuildTaskAliasView()
+	if common.MemoryCacheEnabled {
+		common.SysLog(common.LogText("channels synced from database"))
+	}
+}
+
+func reloadChannelCache() {
+	// An older snapshot must not replace one published by a later rebuild.
+	channelCacheBuildLock.Lock()
+	defer channelCacheBuildLock.Unlock()
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*dto.AdvancedCustomConfig)
 	var channels []*Channel
@@ -87,7 +98,7 @@ func InitChannelCache() {
 			if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
 				if oldChannel, ok := channelsIDM[i]; ok {
 					// 存在旧的渠道，如果是多key且轮询，保留轮询索引信息
-					if oldChannel.ChannelInfo.IsMultiKey && oldChannel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
+					if oldChannel.ChannelInfo.IsMultiKey && oldChannel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling && oldChannel.Key == channel.Key {
 						channel.ChannelInfo.MultiKeyPollingIndex = oldChannel.ChannelInfo.MultiKeyPollingIndex
 					}
 				}
@@ -97,13 +108,6 @@ func InitChannelCache() {
 	channelsIDM = newChannelId2channel
 	channel2advancedCustomConfig = newChannel2advancedCustomConfig
 	channelSyncLock.Unlock()
-	// Lock ordering: InvalidatePricingCache acquires updatePricingLock, and
-	// GetPricing (holding updatePricingLock) nests channelSyncLock.RLock via
-	// loadPricingAdvancedCustomConfigs. channelSyncLock MUST be released before
-	// invalidating the pricing cache, otherwise the reversed order deadlocks.
-	InvalidatePricingCache()
-	rebuildTaskAliasView()
-	common.SysLog(common.LogText("channels synced from database"))
 }
 
 func SyncChannelCache(frequency int) {
@@ -258,24 +262,6 @@ func CacheGetChannel(id int) (*Channel, error) {
 		return nil, fmt.Errorf("channel #%d no longer exists", id)
 	}
 	return c, nil
-}
-
-func CacheGetChannelInfo(id int) (*ChannelInfo, error) {
-	if !common.MemoryCacheEnabled {
-		channel, err := GetChannelById(id, true)
-		if err != nil {
-			return nil, err
-		}
-		return &channel.ChannelInfo, nil
-	}
-	channelSyncLock.RLock()
-	defer channelSyncLock.RUnlock()
-
-	c, ok := channelsIDM[id]
-	if !ok {
-		return nil, fmt.Errorf("channel #%d no longer exists", id)
-	}
-	return &c.ChannelInfo, nil
 }
 
 func CacheUpdateChannelStatus(id int, status int) {

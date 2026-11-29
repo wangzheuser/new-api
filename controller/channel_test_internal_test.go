@@ -1393,7 +1393,7 @@ func TestRespondMultiKeyConnectionTestMasksSensitiveError(t *testing.T) {
 		context:        testContext,
 		newAPIError:    apiErr,
 		upstreamStatus: http.StatusUnauthorized,
-	}, 2)
+	}, 2, "fixture-pool-version")
 
 	var response map[string]any
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))

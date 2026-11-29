@@ -112,12 +112,14 @@ export function isDestructiveAction(
 
 /** Selects batch action targets from completed test results. */
 export function getMultiKeyTestActionIndexes(
-  results: Iterable<MultiKeyTestResult>
+  results: Iterable<MultiKeyTestResult>,
+  keyPoolVersion: string
 ): { available: number[]; unavailable: number[] } {
   const available: number[] = []
   const unavailable: number[] = []
 
   for (const result of results) {
+    if (result.key_pool_version !== keyPoolVersion) continue
     if (result.classification === 'available') {
       available.push(result.key_index)
     } else {
