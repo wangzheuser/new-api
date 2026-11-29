@@ -100,6 +100,29 @@ type UsersMutateDrawerProps = {
   currentRow?: User
 }
 
+export function UserGroupChangeDescription(props: {
+  user?: Pick<User, 'group' | 'group_on_end'>
+  selectedGroup?: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <FormDescription>
+        {props.user?.group_on_end && props.selectedGroup !== props.user.group
+          ? t(
+              'Takes effect immediately. Subscription activation and expiry can change this group later.'
+            )
+          : t('Requests following the user group use this group immediately.')}
+      </FormDescription>
+      {props.user?.group_on_end && (
+        <FormDescription>
+          {t('Group on subscription expiry')} {props.user.group_on_end}
+        </FormDescription>
+      )}
+    </>
+  )
+}
+
 export function UsersMutateDrawer({
   open,
   onOpenChange,
@@ -395,16 +418,7 @@ export function UsersMutateDrawer({
                             </SelectGroup>
                           </SelectContent>
                         </Select>
-                        <FormDescription>
-                          {groupSnapshot?.group_on_end && field.value !== groupSnapshot.group
-                            ? t('Takes effect immediately. Subscription activation and expiry can change this group later.')
-                            : t('Requests following the user group use this group immediately.')}
-                        </FormDescription>
-                        {groupSnapshot?.group_on_end && field.value === groupSnapshot.group && (
-                          <FormDescription>
-                            {t('Group on subscription expiry')}{' '}{groupSnapshot.group_on_end}
-                          </FormDescription>
-                        )}
+                        <UserGroupChangeDescription user={groupSnapshot} selectedGroup={field.value} />
                         <FormMessage />
                       </FormItem>
                     )}
