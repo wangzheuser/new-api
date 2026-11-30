@@ -124,6 +124,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode, upstreamStatusOption)
+			newApiErr.UpstreamMessage = oaiError.Message
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}
@@ -131,6 +132,11 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		}
 	}
 	newApiErr = types.NewOpenAIError(errors.New(errResponse.ToMessage()), types.ErrorCodeBadResponseStatusCode, resp.StatusCode, upstreamStatusOption)
+	messageResponse := errResponse
+	if common.GetJsonType(messageResponse.Error) != "string" {
+		messageResponse.Error = nil
+	}
+	newApiErr.UpstreamMessage = messageResponse.ToMessage()
 	if showBodyWhenFail {
 		newApiErr.Err = buildErrWithBody(newApiErr.Error())
 	}

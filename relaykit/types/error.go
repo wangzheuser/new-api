@@ -90,6 +90,9 @@ const (
 )
 
 type NewAPIError struct {
+	// UpstreamMessage is populated only from a decoded provider error, never a raw response body.
+	UpstreamMessage     string `json:"-"`
+	PreserveMessage     bool   `json:"-"`
 	Err                 error
 	RelayError          any
 	skipRetry           bool

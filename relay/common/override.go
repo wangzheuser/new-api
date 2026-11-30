@@ -79,13 +79,14 @@ type ParamOperation struct {
 }
 
 type ParamOverrideReturnError struct {
-	Message    string
-	StatusCode int
-	Code       string
-	Type       string
-	SkipRetry  bool
-	statusSet  bool
-	skipSet    bool
+	MessageFrom string
+	Message     string
+	StatusCode  int
+	Code        string
+	Type        string
+	SkipRetry   bool
+	statusSet   bool
+	skipSet     bool
 }
 
 func (e *ParamOverrideReturnError) Error() string {
@@ -133,7 +134,10 @@ func NewAPIErrorFromParamOverride(err *ParamOverrideReturnError) *types.NewAPIEr
 		errorType = "invalid_request_error"
 	}
 
-	message := strings.TrimSpace(err.Message)
+	message := err.Message
+	if err.MessageFrom == "" {
+		message = strings.TrimSpace(message)
+	}
 	if message == "" {
 		message = "request blocked by param override"
 	}
@@ -143,11 +147,13 @@ func NewAPIErrorFromParamOverride(err *ParamOverrideReturnError) *types.NewAPIEr
 		opts = append(opts, types.ErrOptionWithSkipRetry())
 	}
 
-	return types.WithOpenAIError(types.OpenAIError{
+	apiError := types.WithOpenAIError(types.OpenAIError{
 		Message: message,
 		Type:    errorType,
 		Code:    errorCode,
 	}, statusCode, opts...)
+	apiError.PreserveMessage = err.MessageFrom == "upstream_message"
+	return apiError
 }
 
 const (
@@ -288,7 +294,7 @@ func ValidateParamOverride(paramOverride map[string]interface{}) error {
 			return fmt.Errorf("operation %d: unsupported phase: %s", index, phase)
 		}
 		if operationMode == "return_error" && phase == paramOverridePhaseRequest {
-			if _, err := parseParamOverrideReturnError(operation.Value); err != nil {
+			if _, err := parseParamOverrideReturnErrorForPhase(operation.Value, phase); err != nil {
 				return fmt.Errorf("operation %d: %w", index, err)
 			}
 		}
@@ -1458,9 +1464,16 @@ func applyOperations(jsonData []byte, operations []ParamOperation, conditionCont
 			}
 		case "return_error":
 			auditRecorder.recordOperation("return_error", op.Path, "", "", op.Value)
-			returnErr, parseErr := parseParamOverrideReturnError(op.Value)
+			returnErr, parseErr := parseParamOverrideReturnErrorForPhase(op.Value, op.Phase)
 			if parseErr != nil {
 				return nil, parseErr
+			}
+			if returnErr.MessageFrom != "" {
+				lastError, _ := conditionContext["last_error"].(map[string]any)
+				returnErr.Message, _ = lastError["upstream_message"].(string)
+				if strings.TrimSpace(returnErr.Message) == "" {
+					continue
+				}
 			}
 			return nil, returnErr
 		case "prune_objects":
@@ -1564,6 +1577,18 @@ func parseParamOverrideReturnError(value any) (*ParamOverrideReturnError, error)
 	case string:
 		result.Message = strings.TrimSpace(raw)
 	case map[string]any:
+		if source, exists := raw["message_from"]; exists {
+			if source != "upstream_message" {
+				return nil, fmt.Errorf("unsupported return_error message_from")
+			}
+			if _, exists := raw["message"]; exists {
+				return nil, fmt.Errorf("message and message_from are mutually exclusive")
+			}
+			if _, exists := raw["msg"]; exists {
+				return nil, fmt.Errorf("msg and message_from are mutually exclusive")
+			}
+			result.MessageFrom = "upstream_message"
+		}
 		if message, ok := raw["message"].(string); ok {
 			result.Message = strings.TrimSpace(message)
 		}
@@ -1609,7 +1634,7 @@ func parseParamOverrideReturnError(value any) (*ParamOverrideReturnError, error)
 		return nil, fmt.Errorf("return_error value must be string or object")
 	}
 
-	if result.Message == "" {
+	if result.Message == "" && result.MessageFrom == "" {
 		return nil, fmt.Errorf("return_error message is required")
 	}
 	if result.StatusCode < http.StatusContinue || result.StatusCode > 599 {
@@ -1619,10 +1644,13 @@ func parseParamOverrideReturnError(value any) (*ParamOverrideReturnError, error)
 	return result, nil
 }
 
-func parseParamOverrideReturnErrorForPhase(value interface{}, phase string) (*ParamOverrideReturnError, error) {
+func parseParamOverrideReturnErrorForPhase(value any, phase string) (*ParamOverrideReturnError, error) {
 	result, err := parseParamOverrideReturnError(value)
 	if err != nil {
 		return nil, err
+	}
+	if result.MessageFrom != "" && normalizeParamOverridePhase(phase) != paramOverridePhaseFinalError {
+		return nil, fmt.Errorf("message_from is only available in final_error phase")
 	}
 	if normalizeParamOverridePhase(phase) != paramOverridePhaseResponse {
 		return result, nil
@@ -2717,6 +2745,9 @@ func BuildParamOverrideContext(info *RelayInfo) map[string]any {
 			"type":        errorType,
 			"error_type":  errorType,
 			"skip_retry":  types.IsSkipRetryError(info.LastError),
+		}
+		if info.LastError.UpstreamMessage != "" {
+			lastError["upstream_message"] = info.LastError.UpstreamMessage
 		}
 		ctx["last_error"] = lastError
 		ctx["last_error_status_code"] = info.LastError.StatusCode

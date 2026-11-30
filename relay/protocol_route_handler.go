@@ -700,7 +700,9 @@ func decodeProtocolResponse(format types.RelayFormat, data []byte, statusCode in
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 		if openAIError := response.GetOpenAIError(); openAIError != nil && openAIError.Type != "" {
-			return nil, types.WithOpenAIError(*openAIError, statusCode)
+			apiError := types.WithOpenAIError(*openAIError, statusCode)
+			apiError.UpstreamMessage = openAIError.Message
+			return nil, apiError
 		}
 		return &response, nil
 	case types.RelayFormatOpenAIResponses:
@@ -709,7 +711,9 @@ func decodeProtocolResponse(format types.RelayFormat, data []byte, statusCode in
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 		if openAIError := response.GetOpenAIError(); openAIError != nil && openAIError.Type != "" {
-			return nil, types.WithOpenAIError(*openAIError, statusCode)
+			apiError := types.WithOpenAIError(*openAIError, statusCode)
+			apiError.UpstreamMessage = openAIError.Message
+			return nil, apiError
 		}
 		return &response, nil
 	case types.RelayFormatClaude:
@@ -746,7 +750,9 @@ func decodeProtocolStreamChunk(format types.RelayFormat, data string) (any, erro
 		}
 		if terminalStatus, terminal := responsesStreamTerminal(&response); terminal && terminalStatus == "failed" {
 			if openAIError := response.GetOpenAIError(); openAIError != nil && strings.TrimSpace(openAIError.Message) != "" {
-				return &response, fmt.Errorf("responses stream error: %s", openAIError.Message)
+				apiError := types.NewOpenAIError(fmt.Errorf("responses stream error: %s", openAIError.Message), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+				apiError.UpstreamMessage = openAIError.Message
+				return &response, apiError
 			}
 			return &response, fmt.Errorf("responses stream error: %s", response.Type)
 		}
@@ -798,35 +804,41 @@ func responsesStreamTerminal(response *dto.ResponsesStreamResponse) (string, boo
 
 func decodeProtocolPayloadError(data []byte) error {
 	var envelope struct {
-		Type    string          `json:"type"`
-		Error   json.RawMessage `json:"error"`
-		Message json.RawMessage `json:"message"`
+		Type     string          `json:"type"`
+		Error    json.RawMessage `json:"error"`
+		Message  json.RawMessage `json:"message"`
+		Response struct {
+			Error json.RawMessage `json:"error"`
+		} `json:"response"`
 	}
 	if err := common.Unmarshal(data, &envelope); err != nil {
 		return nil
 	}
+	payloadType := strings.ToLower(strings.TrimSpace(envelope.Type))
+	if payloadType == "response.failed" && len(envelope.Response.Error) > 0 {
+		envelope.Error = envelope.Response.Error
+	}
+	var message string
 	if len(envelope.Error) > 0 && string(envelope.Error) != "null" && string(envelope.Error) != "{}" {
 		var nested struct {
 			Message string `json:"message"`
 		}
-		if err := common.Unmarshal(envelope.Error, &nested); err == nil && strings.TrimSpace(nested.Message) != "" {
-			return fmt.Errorf("upstream protocol error: %s", nested.Message)
+		if common.Unmarshal(envelope.Error, &nested) == nil {
+			message = nested.Message
+		} else {
+			_ = common.Unmarshal(envelope.Error, &message)
 		}
-		var message string
-		if err := common.Unmarshal(envelope.Error, &message); err == nil && strings.TrimSpace(message) != "" {
-			return fmt.Errorf("upstream protocol error: %s", message)
-		}
-		return fmt.Errorf("upstream protocol error")
+	} else if payloadType == "error" || payloadType == "upstream_error" || payloadType == "response.error" || payloadType == "response.failed" {
+		_ = common.Unmarshal(envelope.Message, &message)
+	} else {
+		return nil
 	}
-	payloadType := strings.ToLower(strings.TrimSpace(envelope.Type))
-	if payloadType == "error" || payloadType == "upstream_error" || payloadType == "response.error" || payloadType == "response.failed" {
-		var message string
-		if err := common.Unmarshal(envelope.Message, &message); err == nil && strings.TrimSpace(message) != "" {
-			return fmt.Errorf("upstream protocol error: %s", message)
-		}
-		return fmt.Errorf("upstream protocol error: %s", payloadType)
+	apiError := types.NewOpenAIError(fmt.Errorf("upstream protocol error"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	if strings.TrimSpace(message) != "" {
+		apiError.SetMessage(fmt.Sprintf("upstream protocol error: %s", message))
+		apiError.UpstreamMessage = message
 	}
-	return nil
+	return apiError
 }
 
 // writeConvertedStreamResult writes one downstream event and records only payloads that were flushed successfully.

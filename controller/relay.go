@@ -117,14 +117,18 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 				logger.LogInfo(c, "relay canceled by client")
 			} else {
 				logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-				newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+				if !newAPIError.PreserveMessage {
+					newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+				}
 				if relayStarted {
 					recordRelayErrorLog(c, relayInfo, newAPIError, relayClientErrorLogContent(newAPIError, relayFormat), rawFinalError, false)
 				}
 				writeRelayErrorResponse(c, relayFormat, ws, relayInfo, newAPIError)
 			}
 		} else if clientResponseError != nil {
-			clientResponseError.SetMessage(common.MessageWithRequestId(clientResponseError.Error(), requestId))
+			if !clientResponseError.PreserveMessage {
+				clientResponseError.SetMessage(common.MessageWithRequestId(clientResponseError.Error(), requestId))
+			}
 			writeRelayErrorResponse(c, relayFormat, ws, relayInfo, clientResponseError)
 		}
 		finalization := relaycommon.BillingFinalization("")
@@ -644,7 +648,11 @@ func writeRelayErrorResponse(c *gin.Context, relayFormat types.RelayFormat, ws *
 			}
 			return
 		}
-		if err := helper.ObjectData(c, gin.H{"error": relayClientOpenAIError(newAPIError, relayInfo)}); err != nil {
+		var streamError any = gin.H{"error": relayClientOpenAIError(newAPIError, relayInfo)}
+		if relayFormat == types.RelayFormatGemini {
+			streamError = helper.GeminiErrorResponse(newAPIError, relayClientOpenAIError(newAPIError, relayInfo).Message)
+		}
+		if err := helper.ObjectData(c, streamError); err != nil {
 			logger.LogError(c, "write stream error failed: "+err.Error())
 		}
 		return

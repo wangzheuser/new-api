@@ -17,16 +17,19 @@ func WriteRelayHTTPError(c *gin.Context, format types.RelayFormat, apiErr *types
 		clientError.Message = message
 		c.JSON(apiErr.StatusCode, gin.H{"type": "error", "error": clientError})
 	case types.RelayFormatGemini:
-		c.JSON(apiErr.StatusCode, dto.GeminiErrorResponse{
-			Error: dto.GeminiError{
-				Code: apiErr.StatusCode, Message: message, Status: geminiCanonicalErrorStatus(apiErr.StatusCode),
-			},
-		})
+		c.JSON(apiErr.StatusCode, GeminiErrorResponse(apiErr, message))
 	default:
 		clientError := apiErr.ToOpenAIError()
 		clientError.Message = message
 		c.JSON(apiErr.StatusCode, gin.H{"error": clientError})
 	}
+}
+
+// GeminiErrorResponse renders the same provider error for JSON and SSE clients.
+func GeminiErrorResponse(apiErr *types.NewAPIError, message string) dto.GeminiErrorResponse {
+	return dto.GeminiErrorResponse{Error: dto.GeminiError{
+		Code: apiErr.StatusCode, Message: message, Status: geminiCanonicalErrorStatus(apiErr.StatusCode),
+	}}
 }
 
 func geminiCanonicalErrorStatus(statusCode int) string {
