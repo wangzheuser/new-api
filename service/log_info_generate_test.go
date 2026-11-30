@@ -252,3 +252,20 @@ func TestAppendStreamStatusMarksPreStreamFailure(t *testing.T) {
 	assert.Equal(t, 0, streamInfo["received_event_count"])
 	assert.Equal(t, false, streamInfo["terminal_seen"])
 }
+
+func TestGenerateTextOtherInfoPreservesMillisecondTiming(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	start := time.Now().Add(-15800 * time.Millisecond)
+	info := &relaycommon.RelayInfo{StartTime: start, FirstResponseTime: start.Add(15350 * time.Millisecond), ChannelMeta: &relaycommon.ChannelMeta{}}
+	other := GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 0, 0, 1)
+	var decoded map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(other.JSONString(), &decoded))
+	assert.Equal(t, float64(15350), decoded["frt"])
+	require.Contains(t, decoded, "use_time_ms")
+	assert.GreaterOrEqual(t, decoded["use_time_ms"].(float64), float64(15800))
+	assert.LessOrEqual(t, decoded["use_time_ms"].(float64), float64(time.Since(start).Milliseconds()))
+
+	info.StartTime = time.Time{}
+	other = GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 0, 0, 1)
+	assert.NotContains(t, other.Snapshot(), "use_time_ms")
+}

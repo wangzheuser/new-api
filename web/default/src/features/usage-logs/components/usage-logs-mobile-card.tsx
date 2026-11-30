@@ -288,6 +288,7 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
     <div className='bg-muted/20 flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5'>
       <TimingMetricsCell
         useTimeSec={useTime}
+        useTimeMs={other?.use_time_ms}
         completionTokens={log.completion_tokens}
         frtMs={other?.frt}
         isStream={log.is_stream}
@@ -297,6 +298,7 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
       <StreamTpsCell
         isStream={log.is_stream}
         useTimeSec={useTime}
+        useTimeMs={other?.use_time_ms}
         completionTokens={log.completion_tokens}
         frtMs={other?.frt}
         streamStatus={other?.stream_status}

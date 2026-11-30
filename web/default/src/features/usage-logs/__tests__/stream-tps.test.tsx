@@ -24,7 +24,11 @@ import type { ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 
-import { StreamTpsCell } from '../components/timing-metrics-cell'
+import { getLogDurationSeconds } from '../../../../../shared/usage-log-timing'
+import {
+  StreamTpsCell,
+  TimingMetricsCell,
+} from '../components/timing-metrics-cell'
 
 const i18n = createInstance()
 await i18n.init({ lng: 'en', resources: {} })
@@ -63,4 +67,36 @@ test('streaming speed is unavailable without valid timing or output', () => {
   ]) {
     assert.match(renderSpeed(props), />—</)
   }
+})
+
+test('millisecond duration fixes short streams while preserving legacy seconds', () => {
+  const precise = {
+    ...stream,
+    useTimeSec: 15,
+    useTimeMs: 15800,
+    frtMs: 15350,
+    completionTokens: 152,
+  }
+  assert.match(renderSpeed(precise), />338 t\/s</)
+  assert.match(renderSpeed({ ...precise, isStream: false }), />10 t\/s</)
+  const timing = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <TimingMetricsCell {...precise} />
+    </I18nextProvider>
+  )
+  assert.match(timing, />15.8s</)
+  assert.equal(getLogDurationSeconds(15, 15800), 15.8)
+  assert.equal(getLogDurationSeconds(15, 0), 0)
+  for (const invalid of [
+    undefined,
+    null,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    '15800',
+  ]) {
+    assert.equal(getLogDurationSeconds(15, invalid), 15)
+  }
+  assert.match(renderSpeed({ ...precise, useTimeMs: undefined }), />—</)
+  assert.match(renderSpeed({ ...precise, useTimeMs: 15350 }), />—</)
 })

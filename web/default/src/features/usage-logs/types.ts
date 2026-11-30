@@ -109,6 +109,7 @@ export type UsageBillingPath =
   (typeof USAGE_BILLING_PATH)[keyof typeof USAGE_BILLING_PATH]
 
 export interface LogOtherData {
+  use_time_ms?: number
   status_code?: number
   error_code?: string | number
   error_type?: string

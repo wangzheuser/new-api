@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
+import { getLogDurationSeconds } from '../../../../../shared/usage-log-timing';
 import {
   Avatar,
   Space,
@@ -205,26 +206,27 @@ function renderIsStream(bool, t, streamStatus) {
 }
 
 function renderUseTime(type, t) {
-  const time = parseInt(type);
+  const time = Number(type);
+  const label = Number.isInteger(time) ? time : time.toFixed(1);
   if (time < 101) {
     return (
       <Tag color='green' shape='circle'>
         {' '}
-        {time} s{' '}
+        {label} s{' '}
       </Tag>
     );
   } else if (time < 300) {
     return (
       <Tag color='orange' shape='circle'>
         {' '}
-        {time} s{' '}
+        {label} s{' '}
       </Tag>
     );
   } else {
     return (
       <Tag color='red' shape='circle'>
         {' '}
-        {time} s{' '}
+        {label} s{' '}
       </Tag>
     );
   }
@@ -702,12 +704,13 @@ export const getLogsColumns = ({
         if (!(record.type === 2 || record.type === 5)) {
           return <></>;
         }
+        const other = getLogOther(record.other);
+        const useTime = getLogDurationSeconds(text, other?.use_time_ms);
         if (record.is_stream) {
-          let other = getLogOther(record.other);
           return (
             <>
               <Space>
-                {renderUseTime(text, t)}
+                {renderUseTime(useTime, t)}
                 {renderFirstUseTime(other?.frt, t)}
                 {renderIsStream(record.is_stream, t, other?.stream_status)}
               </Space>
@@ -717,7 +720,7 @@ export const getLogsColumns = ({
           return (
             <>
               <Space>
-                {renderUseTime(text, t)}
+                {renderUseTime(useTime, t)}
                 {renderIsStream(record.is_stream, t)}
               </Space>
             </>

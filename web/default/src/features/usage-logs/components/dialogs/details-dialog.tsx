@@ -71,6 +71,7 @@ import {
 import { cn } from '@/lib/utils'
 
 import { formatReasoningEffortLabel } from '../../../../../../shared/usage-display-labels'
+import { getLogDurationSeconds } from '../../../../../../shared/usage-log-timing'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
@@ -502,6 +503,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const details = props.log.content ?? ''
   const other = parseLogOther(props.log.other)
+  const useTimeSec = getLogDurationSeconds(
+    props.log.use_time,
+    other?.use_time_ms
+  )
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -733,7 +738,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
-          {showTiming && props.log.use_time > 0 && (
+          {showTiming && useTimeSec > 0 && (
             <DetailRow
               label={t('Response Time')}
               value={
@@ -742,13 +747,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
                     'font-medium',
                     timingTextColorClass(
                       getResponseTimeColor(
-                        props.log.use_time,
+                        useTimeSec,
                         props.log.completion_tokens
                       )
                     )
                   )}
                 >
-                  {formatUseTime(props.log.use_time)}
+                  {formatUseTime(useTimeSec)}
                   {props.log.is_stream &&
                     other?.frt != null &&
                     other.frt > 0 && (

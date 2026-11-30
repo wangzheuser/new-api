@@ -667,6 +667,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
           <StreamTpsCell
             isStream={log.is_stream}
             useTimeSec={log.use_time}
+            useTimeMs={other?.use_time_ms}
             completionTokens={log.completion_tokens}
             frtMs={other?.frt}
             streamStatus={other?.stream_status}
@@ -787,6 +788,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         return (
           <TimingMetricsCell
             useTimeSec={useTime}
+            useTimeMs={other?.use_time_ms}
             completionTokens={log.completion_tokens}
             frtMs={other?.frt}
             isStream={log.is_stream}
