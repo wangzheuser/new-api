@@ -2362,7 +2362,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "相關項目",
     "footer.defaultCopyright": "版權所有。",
-    "footer.new\u0061pi.projectAttributionSuffix": "版權所有，由項目貢獻者設計與開發。",
+    "footer.newapi.projectAttributionSuffix": "版權所有，由項目貢獻者設計與開發。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "對於 2025 年 5 月 10 日之後新增的渠道，在部署時無需從模型名稱中移除 \".\"",
     "For private deployments, format: https://fastgpt.run/api/openapi": "對於私有部署，格式為：https://fastgpt.run/api/openapi",
     "Force a syntactically valid JSON response": "強制返回語法合法的 JSON",
@@ -6084,6 +6084,22 @@
     "Zero retention": "零數據保留",
     "Zhipu": "智譜",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Per-user concurrency": "每位使用者並行上限",
+    "Account group": "帳號所屬群組",
+    "Request group": "請求使用群組",
+    "Model request limits": "模型請求限制",
+    "Save concurrency limits": "儲存並行限制",
+    "All API keys and request groups of a user share this limit.": "同一使用者的所有 API Key 與請求群組共用並行名額",
+    "Restore default": "恢復預設",
+    "Inherit group limit": "繼承群組上限",
+    "Custom limit": "自訂上限",
+    "Enable model request rate limiting": "啟用模型請求速率限制",
+    "Group already configured": "此群組已設定",
+    "Failed to load groups": "載入群組失敗",
+    "Select group": "選擇群組",
+    "Must be ≥ 1": "必須大於或等於 1",
+    "Default per user: 4. Personal overrides take priority.": "每位使用者預設並行上限為 4，個人設定優先",
+    "All account groups use the default limit of 4.": "所有帳號群組皆使用預設上限 4"
   }
 }

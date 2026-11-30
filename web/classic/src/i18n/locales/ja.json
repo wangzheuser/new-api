@@ -3823,6 +3823,26 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "キャッシュ作成価格（12時間）: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "キャッシュ作成-12時間",
     "缓存创建价格（12小时）": "キャッシュ作成価格（12時間）",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "即時に適用されます。以後、サブスクリプションの開始・終了時にグループが変更される場合があります。"
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "即時に適用されます。以後、サブスクリプションの開始・終了時にグループが変更される場合があります。",
+    "Per-user concurrency": "ユーザー別同時リクエスト上限",
+    "Account group": "アカウントのグループ",
+    "Request group": "リクエストのグループ",
+    "Model request limits": "モデルリクエスト制限",
+    "Save concurrency limits": "同時リクエスト制限を保存",
+    "All API keys and request groups of a user share this limit.": "同じユーザーのすべての API キーとリクエストグループで上限を共有します",
+    "Restore default": "既定値に戻す",
+    "Inherit group limit": "グループの上限を継承",
+    "Custom limit": "個別の上限",
+    "Enable model request rate limiting": "モデルリクエストのレート制限を有効化",
+    "Group already configured": "このグループは設定済みです",
+    "Failed to load groups": "グループを読み込めませんでした",
+    "Actions": "操作",
+    "Add group": "グループを追加",
+    "Invalid JSON format or values out of allowed range": "無効な JSON 形式または値が許可された範囲外です",
+    "Search group names...": "グループ名を検索...",
+    "Select group": "グループを選択",
+    "Must be ≥ 1": "1 以上にしてください",
+    "Default per user: 4. Personal overrides take priority.": "ユーザー別の既定上限は 4 です。個別設定が優先されます",
+    "All account groups use the default limit of 4.": "すべてのアカウントグループに既定の上限 4 が適用されます"
   }
 }

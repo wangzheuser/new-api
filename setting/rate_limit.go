@@ -39,7 +39,7 @@ func UserConcurrencyLimit(group string, override int) int {
 	if n := groupConcurrencyLimits[group]; n > 0 {
 		return n
 	}
-	return 2
+	return 4
 }
 func ParseGroupConcurrencyLimits(raw string) (map[string]int, error) {
 	var limits map[string]int

@@ -182,6 +182,10 @@ func relaySucceeded(c *gin.Context) bool {
 
 // rejectModelRequestRateLimit preserves legacy responses unless a user-group rule selected the custom policy.
 func rejectModelRequestRateLimit(c *gin.Context, policy modelRequestRateLimitPolicy, group, kind, legacyMessage string, requestStart time.Time, redisBackend bool) {
+	// A rejected request must free its slot before any configured response delay.
+	if release, exists := c.Get(userConcurrencyReleaseKey); exists {
+		release.(func())()
+	}
 	if policy.userRule == nil {
 		if redisBackend {
 			abortWithOpenAiMessage(c, http.StatusTooManyRequests, legacyMessage)

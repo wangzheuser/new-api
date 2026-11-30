@@ -4000,6 +4000,26 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Cache create (12h) price: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Cache write (12 hours)",
     "缓存创建价格（12小时）": "Cache create price (12 hours)",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Takes effect immediately. Subscription activation and expiry can change this group later."
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Takes effect immediately. Subscription activation and expiry can change this group later.",
+    "Per-user concurrency": "Per-user concurrency",
+    "Account group": "Account group",
+    "Request group": "Request group",
+    "Model request limits": "Model request limits",
+    "Save concurrency limits": "Save concurrency limits",
+    "All API keys and request groups of a user share this limit.": "All API keys and request groups of a user share this limit.",
+    "Restore default": "Restore default",
+    "Inherit group limit": "Inherit group limit",
+    "Custom limit": "Custom limit",
+    "Enable model request rate limiting": "Enable model request rate limiting",
+    "Group already configured": "Group already configured",
+    "Failed to load groups": "Failed to load groups",
+    "Actions": "Actions",
+    "Add group": "Add group",
+    "Invalid JSON format or values out of allowed range": "Invalid JSON format or values out of allowed range",
+    "Search group names...": "Search group names...",
+    "Select group": "Select group",
+    "Must be ≥ 1": "Must be ≥ 1",
+    "Default per user: 4. Personal overrides take priority.": "Default per user: 4. Personal overrides take priority.",
+    "All account groups use the default limit of 4.": "All account groups use the default limit of 4."
   }
 }

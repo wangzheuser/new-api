@@ -2362,7 +2362,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "Projets liés",
     "footer.defaultCopyright": "Tous droits réservés.",
-    "footer.new\u0061pi.projectAttributionSuffix": "Tous droits réservés. Conçu et développé par les contributeurs du projet.",
+    "footer.newapi.projectAttributionSuffix": "Tous droits réservés. Conçu et développé par les contributeurs du projet.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "Pour les canaux ajoutés après le 10 mai 2025, pas besoin de supprimer \".\" des noms de modèles lors du déploiement",
     "For private deployments, format: https://fastgpt.run/api/openapi": "Pour les déploiements privés, format : https://fastgpt.run/api/openapi",
     "Force a syntactically valid JSON response": "Imposer une réponse JSON syntaxiquement valide",
@@ -6084,6 +6084,22 @@
     "Zero retention": "Aucune rétention",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Per-user concurrency": "Requêtes simultanées par utilisateur",
+    "Account group": "Groupe du compte",
+    "Request group": "Groupe de la requête",
+    "Model request limits": "Limites des requêtes aux modèles",
+    "Save concurrency limits": "Enregistrer les limites simultanées",
+    "All API keys and request groups of a user share this limit.": "Les clés API et groupes de requêtes d’un utilisateur partagent cette limite.",
+    "Restore default": "Rétablir la valeur par défaut",
+    "Inherit group limit": "Hériter de la limite du groupe",
+    "Custom limit": "Limite personnalisée",
+    "Enable model request rate limiting": "Activer la limitation du débit des requêtes aux modèles",
+    "Group already configured": "Ce groupe est déjà configuré",
+    "Failed to load groups": "Impossible de charger les groupes",
+    "Select group": "Choisir un groupe",
+    "Must be ≥ 1": "Doit être ≥ 1",
+    "Default per user: 4. Personal overrides take priority.": "Limite par défaut : 4 par utilisateur. Les réglages individuels sont prioritaires.",
+    "All account groups use the default limit of 4.": "Tous les groupes de comptes utilisent la limite par défaut de 4."
   }
 }

@@ -26,9 +26,10 @@ import { createSectionRegistry } from '../utils/section-registry'
 const SECURITY_SECTIONS = [
   {
     id: 'rate-limit',
-    titleKey: 'Rate Limiting',
+    titleKey: 'Model request limits',
     build: (settings: SecuritySettings) => (
       <RateLimitSection
+        concurrencyLimits={settings.GroupConcurrencyLimits}
         defaultValues={{
           ModelRequestRateLimitEnabled: settings.ModelRequestRateLimitEnabled,
           ModelRequestRateLimitCount: settings.ModelRequestRateLimitCount,
@@ -36,7 +37,6 @@ const SECURITY_SECTIONS = [
             settings.ModelRequestRateLimitSuccessCount,
           ModelRequestRateLimitDurationMinutes:
             settings.ModelRequestRateLimitDurationMinutes,
-          GroupConcurrencyLimits: settings.GroupConcurrencyLimits,
           ModelRequestRateLimitGroup: settings.ModelRequestRateLimitGroup,
         }}
       />

@@ -45,6 +45,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { ConcurrencyLimitSection } from './concurrency-limit-section'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
 
 const isValidJSON = (value: string | undefined) => {
@@ -72,7 +73,6 @@ const createRateLimitSchema = (t: (key: string) => string) =>
     ModelRequestRateLimitDurationMinutes: z.number().min(0),
     ModelRequestRateLimitCount: z.number().min(0).max(100000000),
     ModelRequestRateLimitSuccessCount: z.number().min(1).max(100000000),
-    GroupConcurrencyLimits: z.string(),
     ModelRequestRateLimitGroup: z
       .string()
       .optional()
@@ -85,9 +85,13 @@ type RateLimitFormValues = z.infer<ReturnType<typeof createRateLimitSchema>>
 
 type RateLimitSectionProps = {
   defaultValues: RateLimitFormValues
+  concurrencyLimits: string
 }
 
-export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
+export function RateLimitSection({
+  defaultValues,
+  concurrencyLimits,
+}: RateLimitSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const [useVisualEditor, setUseVisualEditor] = useState(true)
@@ -116,7 +120,8 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   }
 
   return (
-    <SettingsSection title={t('Rate Limiting')}>
+    <SettingsSection title={t('Model request limits')}>
+      <ConcurrencyLimitSection value={concurrencyLimits} />
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
@@ -130,7 +135,9 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             render={({ field }) => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
-                  <FormLabel>{t('Enable rate limiting')}</FormLabel>
+                  <FormLabel>
+                    {t('Enable model request rate limiting')}
+                  </FormLabel>
                   <FormDescription>
                     {t(
                       'This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.'
@@ -241,21 +248,6 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             />
           </div>
 
-          <FormField
-            control={form.control}
-            name='GroupConcurrencyLimits'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>
-                  {t('Concurrent requests per user by group (default 2)')}
-                </FormLabel>
-                <FormControl>
-                  <Textarea {...field} placeholder='{"vip": 8}' rows={3} />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
           <FormField
             control={form.control}
             name='ModelRequestRateLimitGroup'

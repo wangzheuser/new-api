@@ -44,6 +44,7 @@ import {
   Avatar,
   Row,
   Col,
+  Select,
   InputNumber,
   RadioGroup,
   Radio,
@@ -76,6 +77,10 @@ const EditUserModal = (props) => {
   const [showAdjustQuotaRaw, setShowAdjustQuotaRaw] = useState(false);
   const [showQuotaInput, setShowQuotaInput] = useState(false);
   const [inputs, setInputs] = useState(null);
+  const [customConcurrency, setCustomConcurrency] = useState(false);
+  useEffect(() => {
+    setCustomConcurrency((inputs?.concurrency_limit || 0) > 0);
+  }, [inputs?.concurrency_limit]);
 
   const isEdit = Boolean(userId);
 
@@ -170,7 +175,11 @@ const EditUserModal = (props) => {
   const adjustQuota = async () => {
     const quotaVal = parseInt(adjustQuotaLocal) || 0;
     if (quotaVal <= 0 && adjustMode !== 'override') return;
-    if (adjustMode === 'override' && (adjustQuotaLocal === '' || adjustQuotaLocal == null)) return;
+    if (
+      adjustMode === 'override' &&
+      (adjustQuotaLocal === '' || adjustQuotaLocal == null)
+    )
+      return;
     setAdjustLoading(true);
     try {
       const res = await API.post('/api/user/manage', {
@@ -325,14 +334,53 @@ const EditUserModal = (props) => {
 
                     {userId && (
                       <Col span={24}>
-                        <Form.InputNumber
-                          field='concurrency_limit'
-                          min={0}
-                          max={2147483647}
-                          precision={0}
-                          label={t('Concurrent requests (0 inherits group limit)')}
-                          extraText={t('Current limit') + ': ' + (inputs.effective_concurrency_limit ?? '')}
+                        <p>{t('Per-user concurrency')}</p>
+                        <Select
+                          value={customConcurrency ? 'custom' : 'inherit'}
+                          aria-label={t('Per-user concurrency')}
+                          optionList={[
+                            {
+                              label: t('Inherit group limit'),
+                              value: 'inherit',
+                            },
+                            { label: t('Custom limit'), value: 'custom' },
+                          ]}
+                          onChange={(value) => {
+                            setCustomConcurrency(value === 'custom');
+                            formApiRef.current.setValue(
+                              'concurrency_limit',
+                              value === 'inherit'
+                                ? 0
+                                : inputs.effective_concurrency_limit || 4,
+                            );
+                          }}
                         />
+                        <div
+                          style={{
+                            display: customConcurrency ? undefined : 'none',
+                          }}
+                        >
+                          <Form.InputNumber
+                            field='concurrency_limit'
+                            rules={[
+                              {
+                                validator: (_, value) =>
+                                  !customConcurrency ||
+                                  (Number.isInteger(value) && value > 0),
+                                message: t('Must be ≥ 1'),
+                              },
+                            ]}
+                            min={0}
+                            max={2147483647}
+                            precision={0}
+                            label={t('Custom limit')}
+                          />
+                        </div>
+                        <p>
+                          {t('Current limit') +
+                            ': ' +
+                            (inputs.effective_concurrency_limit ?? '')}
+                        </p>
                       </Col>
                     )}
                     <Col span={24}>
@@ -371,7 +419,9 @@ const EditUserModal = (props) => {
                       <Col span={24}>
                         <Form.Select
                           field='group'
-                          extraText={t('Takes effect immediately. Subscription activation and expiry can change this group later.')}
+                          extraText={t(
+                            'Takes effect immediately. Subscription activation and expiry can change this group later.',
+                          )}
                           label={t('分组')}
                           placeholder={t('请选择分组')}
                           optionList={groupOptions}
@@ -414,7 +464,10 @@ const EditUserModal = (props) => {
                             ? `▾ ${t('收起原生额度输入')}`
                             : `▸ ${t('使用原生额度输入')}`}
                         </div>
-                        <div style={{ display: showQuotaInput ? 'block' : 'none' }} className='mt-2'>
+                        <div
+                          style={{ display: showQuotaInput ? 'block' : 'none' }}
+                          className='mt-2'
+                        >
                           <Form.InputNumber
                             field='quota'
                             label={t('额度')}
@@ -552,7 +605,10 @@ const EditUserModal = (props) => {
             ? `▾ ${t('收起原生额度输入')}`
             : `▸ ${t('使用原生额度输入')}`}
         </div>
-        <div style={{ display: showAdjustQuotaRaw ? 'block' : 'none' }} className='mt-2'>
+        <div
+          style={{ display: showAdjustQuotaRaw ? 'block' : 'none' }}
+          className='mt-2'
+        >
           <div className='mb-1'>
             <Text size='small'>{t('额度')}</Text>
           </div>

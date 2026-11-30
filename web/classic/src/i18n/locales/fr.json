@@ -3854,6 +3854,26 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Prix de création du cache (12 h): {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Écriture du cache (12 heures)",
     "缓存创建价格（12小时）": "Prix de création du cache (12 heures)",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Effet immédiat. L’activation ou l’expiration d’un abonnement peut modifier ce groupe."
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Effet immédiat. L’activation ou l’expiration d’un abonnement peut modifier ce groupe.",
+    "Per-user concurrency": "Requêtes simultanées par utilisateur",
+    "Account group": "Groupe du compte",
+    "Request group": "Groupe de la requête",
+    "Model request limits": "Limites des requêtes aux modèles",
+    "Save concurrency limits": "Enregistrer les limites simultanées",
+    "All API keys and request groups of a user share this limit.": "Les clés API et groupes de requêtes d’un utilisateur partagent cette limite.",
+    "Restore default": "Rétablir la valeur par défaut",
+    "Inherit group limit": "Hériter de la limite du groupe",
+    "Custom limit": "Limite personnalisée",
+    "Enable model request rate limiting": "Activer la limitation du débit des requêtes aux modèles",
+    "Group already configured": "Ce groupe est déjà configuré",
+    "Failed to load groups": "Impossible de charger les groupes",
+    "Actions": "Actions",
+    "Add group": "Ajouter un groupe",
+    "Invalid JSON format or values out of allowed range": "Format JSON invalide ou valeurs hors plage autorisée",
+    "Search group names...": "Rechercher des noms de groupe...",
+    "Select group": "Choisir un groupe",
+    "Must be ≥ 1": "Doit être ≥ 1",
+    "Default per user: 4. Personal overrides take priority.": "Limite par défaut : 4 par utilisateur. Les réglages individuels sont prioritaires.",
+    "All account groups use the default limit of 4.": "Tous les groupes de comptes utilisent la limite par défaut de 4."
   }
 }

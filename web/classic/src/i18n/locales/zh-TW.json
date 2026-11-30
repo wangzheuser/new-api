@@ -3847,6 +3847,26 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "快取建立（12小時）價格: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "快取建立-12小時",
     "缓存创建价格（12小时）": "快取建立價格（12小時）",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "立即生效，後續訂閱生效或失效時仍會按方案規則調整分組。"
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "立即生效，後續訂閱生效或失效時仍會按方案規則調整分組。",
+    "Per-user concurrency": "每位使用者並行上限",
+    "Account group": "帳號所屬群組",
+    "Request group": "請求使用群組",
+    "Model request limits": "模型請求限制",
+    "Save concurrency limits": "儲存並行限制",
+    "All API keys and request groups of a user share this limit.": "同一使用者的所有 API Key 與請求群組共用並行名額",
+    "Restore default": "恢復預設",
+    "Inherit group limit": "繼承群組上限",
+    "Custom limit": "自訂上限",
+    "Enable model request rate limiting": "啟用模型請求速率限制",
+    "Group already configured": "此群組已設定",
+    "Failed to load groups": "載入群組失敗",
+    "Actions": "操作",
+    "Add group": "新增分組",
+    "Invalid JSON format or values out of allowed range": "無效的 JSON 格式或值超出允許範圍",
+    "Search group names...": "搜尋分組名稱...",
+    "Select group": "選擇群組",
+    "Must be ≥ 1": "必須大於或等於 1",
+    "Default per user: 4. Personal overrides take priority.": "每位使用者預設並行上限為 4，個人設定優先",
+    "All account groups use the default limit of 4.": "所有帳號群組皆使用預設上限 4"
   }
 }

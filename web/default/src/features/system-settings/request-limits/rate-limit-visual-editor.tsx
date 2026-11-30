@@ -24,6 +24,8 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { safeJsonParseWithValidation } from '../utils/json-parser'
 import { isObjectRecord } from '../utils/json-validators'
@@ -32,6 +34,7 @@ import { RateLimitDialog, type RateLimitEntryData } from './rate-limit-dialog'
 type RateLimitVisualEditorProps = {
   value: string
   onChange: (value: string) => void
+  concurrency?: boolean
 }
 
 type RateLimitEntry = RateLimitEntryData
@@ -39,8 +42,10 @@ type RateLimitEntry = RateLimitEntryData
 export function RateLimitVisualEditor({
   value,
   onChange,
+  concurrency = false,
 }: RateLimitVisualEditorProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [searchText, setSearchText] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editData, setEditData] = useState<RateLimitEntry | null>(null)
@@ -58,6 +63,15 @@ export function RateLimitVisualEditor({
     return Object.entries(parsed)
       .map(([groupName, limits]) => {
         if (
+          concurrency &&
+          typeof limits === 'number' &&
+          Number.isInteger(limits) &&
+          limits > 0
+        ) {
+          return { groupName, maxRequests: limits, maxSuccess: 1 }
+        }
+        if (
+          !concurrency &&
           Array.isArray(limits) &&
           limits.length === 2 &&
           typeof limits[0] === 'number' &&
@@ -72,7 +86,7 @@ export function RateLimitVisualEditor({
         return null
       })
       .filter((item): item is RateLimitEntry => item !== null)
-  }, [value])
+  }, [value, concurrency])
 
   const filteredRateLimits = useMemo(() => {
     if (!searchText) return rateLimits
@@ -93,9 +107,14 @@ export function RateLimitVisualEditor({
       delete parsed[editData.groupName]
     }
 
-    parsed[data.groupName] = [data.maxRequests, data.maxSuccess]
+    const next = {
+      ...parsed,
+      [data.groupName]: concurrency
+        ? data.maxRequests
+        : [data.maxRequests, data.maxSuccess],
+    }
 
-    onChange(JSON.stringify(parsed, null, 2))
+    onChange(JSON.stringify(next, null, 2))
   }
 
   const handleDelete = (groupName: string) => {
@@ -145,40 +164,48 @@ export function RateLimitVisualEditor({
           searchText
             ? t('No groups match your search')
             : t(
-                'No group-based rate limits configured. Click "Add group" to get started.'
+                concurrency
+                  ? 'All account groups use the default limit of 4.'
+                  : 'No group-based rate limits configured. Click "Add group" to get started.'
               )
         }
         columns={[
           {
             id: 'group',
-            header: t('Group Name'),
+            header: concurrency ? t('Account group') : t('Request group'),
             cellClassName: 'font-medium',
             cell: (limit) => limit.groupName,
           },
           {
             id: 'max-requests',
-            header: t('Max Requests (incl. failures)'),
+            header: concurrency
+              ? t('Per-user concurrency')
+              : t('Max Requests (incl. failures)'),
             className: 'text-right',
             cellClassName: 'text-right',
             cell: (limit) => (
               <span className='font-mono'>
                 {limit.maxRequests === 0
                   ? t('Unlimited')
-                  : limit.maxRequests.toLocaleString()}
+                  : formatNumber(limit.maxRequests, locale)}
               </span>
             ),
           },
-          {
-            id: 'max-success',
-            header: t('Max Success'),
-            className: 'text-right',
-            cellClassName: 'text-right',
-            cell: (limit) => (
-              <span className='font-mono'>
-                {limit.maxSuccess.toLocaleString()}
-              </span>
-            ),
-          },
+          ...(!concurrency
+            ? [
+                {
+                  id: 'max-success',
+                  header: t('Max Success'),
+                  className: 'text-right',
+                  cellClassName: 'text-right',
+                  cell: (limit: RateLimitEntry) => (
+                    <span className='font-mono'>
+                      {formatNumber(limit.maxSuccess, locale)}
+                    </span>
+                  ),
+                },
+              ]
+            : []),
           {
             id: 'actions',
             header: t('Actions'),
@@ -187,7 +214,7 @@ export function RateLimitVisualEditor({
             cell: (limit) => (
               <StaticRowActions
                 editLabel={t('Edit')}
-                deleteLabel={t('Delete')}
+                deleteLabel={concurrency ? t('Restore default') : t('Delete')}
                 menuLabel={t('Open menu')}
                 onEdit={() => handleEdit(limit)}
                 onDelete={() => handleDelete(limit.groupName)}
@@ -202,6 +229,8 @@ export function RateLimitVisualEditor({
         onOpenChange={setDialogOpen}
         onSave={handleSave}
         editData={editData}
+        concurrency={concurrency}
+        existingGroups={rateLimits.map((entry) => entry.groupName)}
       />
     </div>
   )

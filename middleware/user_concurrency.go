@@ -18,6 +18,7 @@ import (
 )
 
 const leaseDuration = 30 * time.Second
+const userConcurrencyReleaseKey = "user_concurrency_release"
 
 var activeUserRequests = struct {
 	sync.Mutex
@@ -43,9 +44,12 @@ return 1`)
 
 func userConcurrencyGate(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		ctx, cancel := context.WithCancel(c.Request.Context())
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
 		id := c.GetInt("id")
 		limit := setting.UserConcurrencyLimit(common.GetContextKeyString(c, constant.ContextKeyUserGroup), common.GetContextKeyInt(c, constant.ContextKeyUserConcurrencyLimit))
-		release, err := reserveUserRequest(c, id, limit)
+		release, err := reserveUserRequest(c, id, limit, cancel)
 		if err != nil {
 			logger.LogError(c.Request.Context(), "user concurrency check failed: "+err.Error())
 			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "concurrency_check_failed")
@@ -55,12 +59,14 @@ func userConcurrencyGate(next gin.HandlerFunc) gin.HandlerFunc {
 			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgUserConcurrencyLimit), "user_concurrency_limit_exceeded")
 			return
 		}
+		release = sync.OnceFunc(release)
+		c.Set(userConcurrencyReleaseKey, release)
 		defer release()
 		next(c)
 	}
 }
 
-func reserveUserRequest(c *gin.Context, id, limit int) (func(), error) {
+func reserveUserRequest(c *gin.Context, id, limit int, cancelRequest context.CancelFunc) (func(), error) {
 	if !common.RedisEnabled {
 		activeUserRequests.Lock()
 		defer activeUserRequests.Unlock()
@@ -84,13 +90,12 @@ func reserveUserRequest(c *gin.Context, id, limit int) (func(), error) {
 	key := "relay:concurrency:user:" + strconv.Itoa(id)
 	member := common.GetUUID()
 	keys := []string{key}
-	ctx, cancel := context.WithCancel(c.Request.Context())
+	ctx, stopRenewal := context.WithCancel(c.Request.Context())
 	allowed, err := acquireUserSlot.Run(ctx, client, keys, limit, member, leaseDuration.Milliseconds()).Int()
 	if err != nil || allowed != 1 {
-		cancel()
+		stopRenewal()
 		return nil, err
 	}
-	c.Request = c.Request.WithContext(ctx)
 	go func() {
 		ticker := time.NewTicker(leaseDuration / 3)
 		defer ticker.Stop()
@@ -103,14 +108,16 @@ func reserveUserRequest(c *gin.Context, id, limit int) (func(), error) {
 				ok, err := renewUserSlot.Run(refresh, client, keys, member, leaseDuration.Milliseconds()).Int()
 				stop()
 				if err != nil || ok != 1 {
-					cancel()
+					if ctx.Err() == nil {
+						cancelRequest()
+					}
 					return
 				}
 			}
 		}
 	}()
 	return func() {
-		cancel()
+		stopRenewal()
 		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
 		defer stop()
 		if err := client.ZRem(cleanup, key, member).Err(); err != nil {

@@ -27,6 +27,7 @@ import {
   showWarning,
   verifyJSON,
 } from '../../../helpers';
+import ConcurrencyLimitSetting from '../../../components/settings/ConcurrencyLimitSetting';
 import { useTranslation } from 'react-i18next';
 
 export default function RequestRateLimit(props) {
@@ -38,7 +39,6 @@ export default function RequestRateLimit(props) {
     ModelRequestRateLimitCount: -1,
     ModelRequestRateLimitSuccessCount: 1000,
     ModelRequestRateLimitDurationMinutes: 1,
-    GroupConcurrencyLimits: '{}',
     ModelRequestRateLimitGroup: '',
   });
   const refForm = useRef();
@@ -100,6 +100,10 @@ export default function RequestRateLimit(props) {
 
   return (
     <>
+      <ConcurrencyLimitSetting
+        value={props.options.GroupConcurrencyLimits || '{}'}
+        refresh={props.refresh}
+      />
       <Spin spinning={loading}>
         <Form
           values={inputs}
@@ -111,7 +115,7 @@ export default function RequestRateLimit(props) {
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.Switch
                   field={'ModelRequestRateLimitEnabled'}
-                  label={t('启用用户模型请求速率限制（可能会影响高并发性能）')}
+                  label={t('Enable model request rate limiting')}
                   size='default'
                   checkedText='｜'
                   uncheckedText='〇'
@@ -181,15 +185,7 @@ export default function RequestRateLimit(props) {
             <Row>
               <Col xs={24} sm={16}>
                 <Form.TextArea
-                  field='GroupConcurrencyLimits'
-                  label={t('Concurrent requests per user by group (default 2)')}
-                  placeholder='{"vip": 8}'
-                  onChange={(value) =>
-                    setInputs({ ...inputs, GroupConcurrencyLimits: value })
-                  }
-                />
-                <Form.TextArea
-                  label={t('分组速率限制')}
+                  label={t('Request group')}
                   placeholder={t(
                     '{\n  "default": [200, 100],\n  "vip": [0, 1000]\n}',
                   )}

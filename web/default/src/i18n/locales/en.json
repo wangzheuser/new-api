@@ -2362,7 +2362,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "Related Projects",
     "footer.defaultCopyright": "All rights reserved.",
-    "footer.new\u0061pi.projectAttributionSuffix": "All rights reserved. Designed and developed by the project contributors.",
+    "footer.newapi.projectAttributionSuffix": "All rights reserved. Designed and developed by the project contributors.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment",
     "For private deployments, format: https://fastgpt.run/api/openapi": "For private deployments, format: https://fastgpt.run/api/openapi",
     "Force a syntactically valid JSON response": "Force a syntactically valid JSON response",
@@ -6084,6 +6084,22 @@
     "Zero retention": "Zero retention",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Per-user concurrency": "Per-user concurrency",
+    "Account group": "Account group",
+    "Request group": "Request group",
+    "Model request limits": "Model request limits",
+    "Save concurrency limits": "Save concurrency limits",
+    "All API keys and request groups of a user share this limit.": "All API keys and request groups of a user share this limit.",
+    "Restore default": "Restore default",
+    "Inherit group limit": "Inherit group limit",
+    "Custom limit": "Custom limit",
+    "Enable model request rate limiting": "Enable model request rate limiting",
+    "Group already configured": "Group already configured",
+    "Failed to load groups": "Failed to load groups",
+    "Select group": "Select group",
+    "Must be ≥ 1": "Must be ≥ 1",
+    "Default per user: 4. Personal overrides take priority.": "Default per user: 4. Personal overrides take priority.",
+    "All account groups use the default limit of 4.": "All account groups use the default limit of 4."
   }
 }

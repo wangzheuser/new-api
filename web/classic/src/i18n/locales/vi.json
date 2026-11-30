@@ -4387,6 +4387,26 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Giá tạo bộ nhớ đệm (12 giờ): {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Ghi bộ nhớ đệm 12 giờ",
     "缓存创建价格（12小时）": "Giá tạo bộ nhớ đệm (12 giờ)",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Có hiệu lực ngay. Khi gói đăng ký bắt đầu hoặc hết hạn, nhóm có thể thay đổi."
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Có hiệu lực ngay. Khi gói đăng ký bắt đầu hoặc hết hạn, nhóm có thể thay đổi.",
+    "Per-user concurrency": "Yêu cầu đồng thời mỗi người dùng",
+    "Account group": "Nhóm tài khoản",
+    "Request group": "Nhóm yêu cầu",
+    "Model request limits": "Giới hạn yêu cầu mô hình",
+    "Save concurrency limits": "Lưu giới hạn đồng thời",
+    "All API keys and request groups of a user share this limit.": "Mọi khóa API và nhóm yêu cầu của cùng người dùng dùng chung giới hạn này.",
+    "Restore default": "Khôi phục mặc định",
+    "Inherit group limit": "Kế thừa giới hạn nhóm",
+    "Custom limit": "Giới hạn riêng",
+    "Enable model request rate limiting": "Bật giới hạn tốc độ yêu cầu mô hình",
+    "Group already configured": "Nhóm này đã được cấu hình",
+    "Failed to load groups": "Không thể tải nhóm",
+    "Actions": "Hành động",
+    "Add group": "Thêm nhóm",
+    "Invalid JSON format or values out of allowed range": "Định dạng JSON không hợp lệ hoặc giá trị ngoài phạm vi cho phép",
+    "Search group names...": "Tìm kiếm tên nhóm...",
+    "Select group": "Chọn nhóm",
+    "Must be ≥ 1": "Phải ≥ 1",
+    "Default per user: 4. Personal overrides take priority.": "Mặc định 4 mỗi người dùng. Cài đặt riêng được ưu tiên.",
+    "All account groups use the default limit of 4.": "Tất cả nhóm tài khoản dùng giới hạn mặc định là 4."
   }
 }

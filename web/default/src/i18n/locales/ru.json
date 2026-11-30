@@ -2362,7 +2362,7 @@
     "footer.columns.related.links.oneApi": "Один API",
     "footer.columns.related.title": "Связанные проекты",
     "footer.defaultCopyright": "Все права защищены.",
-    "footer.new\u0061pi.projectAttributionSuffix": "Все права защищены. Разработано участниками проекта.",
+    "footer.newapi.projectAttributionSuffix": "Все права защищены. Разработано участниками проекта.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "Для каналов, добавленных после 10 мая 2025 г., не нужно удалять \".\" из имён моделей при развёртывании",
     "For private deployments, format: https://fastgpt.run/api/openapi": "Для частных развертываний, формат: https://fastgpt.run/api/openapi",
     "Force a syntactically valid JSON response": "Принудительно возвращать синтаксически корректный JSON",
@@ -6084,6 +6084,22 @@
     "Zero retention": "Без хранения данных",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Per-user concurrency": "Одновременные запросы на пользователя",
+    "Account group": "Группа аккаунта",
+    "Request group": "Группа запроса",
+    "Model request limits": "Ограничения запросов к моделям",
+    "Save concurrency limits": "Сохранить лимиты одновременных запросов",
+    "All API keys and request groups of a user share this limit.": "Все API-ключи и группы запросов пользователя используют общий лимит.",
+    "Restore default": "Восстановить значение по умолчанию",
+    "Inherit group limit": "Наследовать лимит группы",
+    "Custom limit": "Индивидуальный лимит",
+    "Enable model request rate limiting": "Включить ограничение частоты запросов к моделям",
+    "Group already configured": "Эта группа уже настроена",
+    "Failed to load groups": "Не удалось загрузить группы",
+    "Select group": "Выбрать группу",
+    "Must be ≥ 1": "Значение должно быть ≥ 1",
+    "Default per user: 4. Personal overrides take priority.": "По умолчанию 4 на пользователя. Индивидуальные настройки имеют приоритет.",
+    "All account groups use the default limit of 4.": "Для всех групп аккаунтов действует лимит по умолчанию 4."
   }
 }

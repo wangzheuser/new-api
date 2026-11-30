@@ -3969,6 +3969,26 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "缓存创建（12小时）价格: {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "缓存创建-12小时",
     "缓存创建价格（12小时）": "缓存创建价格（12小时）",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "立即生效，后续订阅生效或失效时仍会按套餐规则调整分组。"
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "立即生效，后续订阅生效或失效时仍会按套餐规则调整分组。",
+    "Per-user concurrency": "每用户并发上限",
+    "Account group": "账号所属分组",
+    "Request group": "请求使用分组",
+    "Model request limits": "模型请求限制",
+    "Save concurrency limits": "保存并发限制",
+    "All API keys and request groups of a user share this limit.": "同一用户的所有 API Key 和请求分组共用并发名额",
+    "Restore default": "恢复默认",
+    "Inherit group limit": "继承分组上限",
+    "Custom limit": "自定义上限",
+    "Enable model request rate limiting": "启用模型请求速率限制",
+    "Group already configured": "该分组已配置",
+    "Failed to load groups": "加载分组失败",
+    "Actions": "操作",
+    "Add group": "添加分组",
+    "Invalid JSON format or values out of allowed range": "无效的 JSON 格式或值超出允许范围",
+    "Search group names...": "搜索分组名称...",
+    "Select group": "选择分组",
+    "Must be ≥ 1": "必须大于等于 1",
+    "Default per user: 4. Personal overrides take priority.": "每位用户默认并发上限为 4，个人设置优先",
+    "All account groups use the default limit of 4.": "所有账号分组均使用默认上限 4"
   }
 }

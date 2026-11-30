@@ -3874,6 +3874,26 @@
     "12h缓存创建价格：{{symbol}}{{price}} / 1M tokens": "Цена записи в кэш (12 ч): {{symbol}}{{price}} / 1M tokens",
     "缓存创建-12小时": "Запись в кэш (12 часов)",
     "缓存创建价格（12小时）": "Цена записи в кэш (12 часов)",
-    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Применяется сразу. Активация или окончание подписки может изменить группу."
+    "Takes effect immediately. Subscription activation and expiry can change this group later.": "Применяется сразу. Активация или окончание подписки может изменить группу.",
+    "Per-user concurrency": "Одновременные запросы на пользователя",
+    "Account group": "Группа аккаунта",
+    "Request group": "Группа запроса",
+    "Model request limits": "Ограничения запросов к моделям",
+    "Save concurrency limits": "Сохранить лимиты одновременных запросов",
+    "All API keys and request groups of a user share this limit.": "Все API-ключи и группы запросов пользователя используют общий лимит.",
+    "Restore default": "Восстановить значение по умолчанию",
+    "Inherit group limit": "Наследовать лимит группы",
+    "Custom limit": "Индивидуальный лимит",
+    "Enable model request rate limiting": "Включить ограничение частоты запросов к моделям",
+    "Group already configured": "Эта группа уже настроена",
+    "Failed to load groups": "Не удалось загрузить группы",
+    "Actions": "Операции",
+    "Add group": "Добавить группу",
+    "Invalid JSON format or values out of allowed range": "Неверный формат JSON или значения вне допустимого диапазона",
+    "Search group names...": "Поиск названий групп...",
+    "Select group": "Выбрать группу",
+    "Must be ≥ 1": "Значение должно быть ≥ 1",
+    "Default per user: 4. Personal overrides take priority.": "По умолчанию 4 на пользователя. Индивидуальные настройки имеют приоритет.",
+    "All account groups use the default limit of 4.": "Для всех групп аккаунтов действует лимит по умолчанию 4."
   }
 }

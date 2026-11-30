@@ -472,21 +472,54 @@ export function UsersMutateDrawer({
                     name='concurrency_limit'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>
-                          {t('Concurrent requests (0 inherits group limit)')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            min={0}
-                            max={2147483647}
-                            {...field}
-                            value={field.value ?? 0}
-                            onChange={(e) =>
-                              field.onChange(Number(e.target.value))
-                            }
-                          />
-                        </FormControl>
+                        <FormLabel>{t('Per-user concurrency')}</FormLabel>
+                        <Select
+                          value={
+                            (field.value ?? 0) === 0 ? 'inherit' : 'custom'
+                          }
+                          onValueChange={(value) =>
+                            field.onChange(
+                              value === 'inherit'
+                                ? 0
+                                : groupSnapshot?.effective_concurrency_limit ||
+                                    4
+                            )
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value='inherit'>
+                              {t('Inherit group limit')}
+                            </SelectItem>
+                            <SelectItem value='custom'>
+                              {t('Custom limit')}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {field.value !== undefined && field.value !== 0 && (
+                          <FormControl>
+                            <Input
+                              type='number'
+                              min={1}
+                              max={2147483647}
+                              step={1}
+                              aria-label={t('Per-user concurrency')}
+                              {...field}
+                              value={
+                                Number.isNaN(field.value) ? '' : field.value
+                              }
+                              onChange={(e) =>
+                                field.onChange(
+                                  e.target.value === ''
+                                    ? Number.NaN
+                                    : Number(e.target.value)
+                                )
+                              }
+                            />
+                          </FormControl>
+                        )}
                         <FormDescription>
                           {t('Current limit')}:{' '}
                           {groupSnapshot?.effective_concurrency_limit}

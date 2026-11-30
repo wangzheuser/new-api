@@ -287,7 +287,7 @@ func TestRedisUserModelRateLimitReturnsConfiguredResponse(t *testing.T) {
 func TestUserConcurrencyAcrossKeys(t *testing.T) {
 	setupModelRateLimitTest(t, "{}")
 	setting.ModelRequestRateLimitEnabled = false
-	require.NoError(t, setting.UpdateGroupConcurrencyLimits(`{"premium":3}`))
+	require.NoError(t, setting.UpdateGroupConcurrencyLimits(`{"premium":5}`))
 	t.Cleanup(func() { require.NoError(t, setting.UpdateGroupConcurrencyLimits("{}")) })
 	for _, backend := range []string{"memory", "redis"} {
 		t.Run(backend, func(t *testing.T) {
@@ -329,8 +329,8 @@ func TestUserConcurrencyAcrossKeys(t *testing.T) {
 				router.ServeHTTP(w, httptest.NewRequest("GET", "/?"+query, nil))
 				return w.Code
 			}
-			results := make(chan int, 2)
-			for i := range 2 {
+			results := make(chan int, 4)
+			for i := range 4 {
 				go func() { results <- request(fmt.Sprintf("id=121&hold=1&key=%d", i)) }()
 				select {
 				case <-entered:
@@ -340,7 +340,7 @@ func TestUserConcurrencyAcrossKeys(t *testing.T) {
 					t.Fatal("request did not enter")
 				}
 			}
-			assert.Equal(t, 429, request("id=121&key=3"))
+			assert.Equal(t, 429, request("id=121&key=5"))
 			assert.Equal(t, 200, request("id=122"))
 			assert.Equal(t, 200, request("id=121&group=premium"))
 			assert.Equal(t, 429, request("id=121&group=premium&limit=1"))
@@ -350,9 +350,125 @@ func TestUserConcurrencyAcrossKeys(t *testing.T) {
 			}
 			close(done)
 			closed = true
-			require.Equal(t, 200, <-results)
-			require.Equal(t, 200, <-results)
+			for range 4 {
+				require.Equal(t, 200, <-results)
+			}
 			assert.Equal(t, 200, request("id=121&limit=1"))
 		})
 	}
+}
+
+func TestRateRejectionReleasesConcurrency(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			setupModelRateLimitTest(t, "{}")
+			require.NoError(t, setting.UpdateUserModelRateLimitResponseConfigByJSONString(
+				`{"delay_seconds":1,"default_response":{"status_code":429,"error_message":"delayed rate rejection"},"group_responses":{}}`))
+			if backend == "redis" {
+				addr := os.Getenv("CONCURRENCY_TEST_REDIS")
+				if addr == "" {
+					addr = miniredis.RunT(t).Addr()
+				}
+				client := redis.NewClient(&redis.Options{Addr: addr})
+				common.RDB, common.RedisEnabled = client, true
+				t.Cleanup(func() { require.NoError(t, client.Close()) })
+			}
+			released, held, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			defer close(finish)
+			router := gin.New()
+			router.GET("/", func(c *gin.Context) {
+				c.Set("id", 845)
+				common.SetContextKey(c, constant.ContextKeyUserConcurrencyLimit, 1)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, c.Query("group"))
+				c.Next()
+			}, userConcurrencyGate(func(c *gin.Context) {
+				if c.Query("reject") == "1" {
+					release := c.MustGet(userConcurrencyReleaseKey).(func())
+					c.Set(userConcurrencyReleaseKey, func() { release(); close(released) })
+					rejectModelRequestRateLimit(c, modelRequestRateLimitPolicy{
+						userRule: &model.UserModelRateLimit{Id: 1},
+					}, "limited", "total", "", time.Now(), backend == "redis")
+					return
+				}
+				c.Next()
+			}), func(c *gin.Context) {
+				if c.Query("hold") == "1" {
+					close(held)
+					<-finish
+				}
+				c.Status(http.StatusOK)
+			})
+			request := func(query string) *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?"+query, nil))
+				return w
+			}
+			rejected := make(chan *httptest.ResponseRecorder, 1)
+			go func() { rejected <- request("group=limited&reject=1") }()
+			select {
+			case <-released:
+			case <-time.After(5 * time.Second):
+				t.Fatal("rate rejection did not release its concurrency slot")
+			}
+			select {
+			case <-rejected:
+				t.Fatal("configured response delay was canceled")
+			default:
+			}
+			success := make(chan *httptest.ResponseRecorder, 1)
+			go func() { success <- request("group=other&hold=1") }()
+			select {
+			case <-held:
+			case response := <-success:
+				t.Fatalf("other group was rejected with %d", response.Code)
+			case <-time.After(5 * time.Second):
+				t.Fatal("other group did not enter")
+			}
+			response := <-rejected
+			assert.Equal(t, http.StatusTooManyRequests, response.Code)
+			assert.Contains(t, response.Body.String(), "delayed rate rejection")
+			// Completing the rejected request must not release the other request's slot.
+			assert.Equal(t, http.StatusTooManyRequests, request("group=other").Code)
+			finish <- struct{}{}
+			assert.Equal(t, http.StatusOK, (<-success).Code)
+			assert.Equal(t, http.StatusOK, request("group=other").Code)
+		})
+	}
+}
+
+func TestConcurrencyRejectionDoesNotConsumeRateAllowance(t *testing.T) {
+
+	setupModelRateLimitTest(t, "{}")
+	setting.ModelRequestRateLimitCount = 2
+	entered, done := make(chan struct{}), make(chan struct{})
+	defer close(done)
+	router := gin.New()
+	router.GET("/", func(c *gin.Context) {
+		c.Set("id", 846)
+		common.SetContextKey(c, constant.ContextKeyUserConcurrencyLimit, 1)
+		c.Next()
+	}, ModelRequestRateLimit(), func(c *gin.Context) {
+		if c.Query("hold") == "1" {
+			close(entered)
+			<-done
+		}
+		c.Status(http.StatusOK)
+	})
+	request := func(path string) int {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w.Code
+	}
+	result := make(chan int, 1)
+	go func() { result <- request("/?hold=1") }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not enter")
+	}
+	assert.Equal(t, http.StatusTooManyRequests, request("/"))
+	done <- struct{}{}
+	require.Equal(t, http.StatusOK, <-result)
+	assert.Equal(t, http.StatusOK, request("/"))
+	assert.Equal(t, http.StatusTooManyRequests, request("/"))
 }
