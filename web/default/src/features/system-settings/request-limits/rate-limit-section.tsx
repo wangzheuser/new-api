@@ -124,11 +124,6 @@ export function RateLimitSection({
       <ConcurrencyLimitSection value={concurrencyLimits} />
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
-          <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
-            saveLabel='Save rate limits'
-          />
           <FormField
             control={form.control}
             name='ModelRequestRateLimitEnabled'
@@ -324,6 +319,12 @@ export function RateLimitSection({
                 <FormMessage />
               </FormItem>
             )}
+          />
+          <SettingsPageFormActions
+            inline
+            onSave={form.handleSubmit(onSubmit)}
+            isSaving={updateOption.isPending}
+            saveLabel='Save rate limits'
           />
         </SettingsForm>
       </Form>

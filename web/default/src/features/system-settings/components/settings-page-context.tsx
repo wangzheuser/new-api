@@ -100,6 +100,7 @@ export function SettingsPageActionsPortal(
 }
 
 type SettingsPageFormActionsProps = {
+  inline?: boolean
   onSave: () => void
   onReset?: () => void
   isSaving?: boolean
@@ -118,8 +119,8 @@ export function SettingsPageFormActions(props: SettingsPageFormActionsProps) {
     ? (props.savingLabel ?? 'Saving...')
     : (props.saveLabel ?? 'Save Changes')
 
-  return (
-    <SettingsPageActionsPortal>
+  const actions = (
+    <>
       {props.onReset && (
         <Button
           type='button'
@@ -142,6 +143,10 @@ export function SettingsPageFormActions(props: SettingsPageFormActionsProps) {
         <Save data-icon='inline-start' />
         <span>{t(saveLabel)}</span>
       </Button>
-    </SettingsPageActionsPortal>
+    </>
   )
+  if (props.inline) {
+    return <div className='flex flex-wrap justify-end gap-2'>{actions}</div>
+  }
+  return <SettingsPageActionsPortal>{actions}</SettingsPageActionsPortal>
 }
