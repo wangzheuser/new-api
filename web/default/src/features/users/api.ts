@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { PermissionCatalog } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
+import { authRequestOptions } from '@/lib/secure-verification'
 
 import type {
   User,
@@ -96,9 +97,13 @@ export async function getUser(id: number): Promise<ApiResponse<User>> {
  * Create a new user
  */
 export async function createUser(
-  data: UserFormData
+  data: UserFormData,
+  proofToken?: string
 ): Promise<ApiResponse<User>> {
-  const res = await api.post('/api/user/', data)
+  const res = await api.post('/api/user/', data, {
+    ...authRequestOptions,
+    ...(proofToken ? { headers: { 'X-Security-Proof': proofToken } } : {}),
+  })
   return res.data
 }
 
@@ -106,9 +111,13 @@ export async function createUser(
  * Update an existing user
  */
 export async function updateUser(
-  data: UserFormData & { id: number }
+  data: UserFormData & { id: number },
+  proofToken?: string
 ): Promise<ApiResponse<Partial<User>>> {
-  const res = await api.put('/api/user/', data)
+  const res = await api.put('/api/user/', data, {
+    ...authRequestOptions,
+    ...(proofToken ? { headers: { 'X-Security-Proof': proofToken } } : {}),
+  })
   return res.data
 }
 

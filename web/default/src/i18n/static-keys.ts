@@ -19,6 +19,23 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // Backend permission catalog and security verification errors.
+  'Audit Logs',
+  "View other accounts' audit logs",
+  'View audit records from user and admin roles. Root records are always excluded.',
+  'Task Plugin',
+  'Bind task plugins',
+  'List registered task plugins and bind them when creating or editing task plugin channels.',
+  'Confirm your identity before saving sensitive user changes.',
+  'Additional verification required',
+  'Security verification is no longer valid. Please verify again.',
+  'Security verification has expired. Please verify again.',
+  'Verification does not match this action.',
+  'This verification has already been used. Please verify again.',
+  'This verification method is not allowed for this action.',
+  'This verification method is currently unavailable.',
+  'The action details are invalid.',
+  'You do not have permission to perform this action.',
   // Header navigation
   'Home',
   'Console',

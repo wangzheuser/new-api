@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { VerificationOperation } from '@/features/auth/secure-verification/types'
 import {
   type PermissionCatalog,
   type AdminPermissionMatrix,
@@ -75,7 +76,8 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
 export function transformFormDataToPayload(
   data: UserFormValues,
   userId?: number,
-  catalog?: PermissionCatalog
+  catalog?: PermissionCatalog,
+  permissionsChanged = false
 ): UserFormData & { id?: number } {
   const payload: UserFormData & { id?: number } = {
     username: data.username,
@@ -85,10 +87,12 @@ export function transformFormDataToPayload(
 
   const role = userId === undefined ? data.role || 1 : (data.role ?? 0)
 
-  // Only send the permission matrix when the target is an admin and the catalog
-  // is available; without the catalog we cannot build a full matrix, so we omit
-  // the field (the backend then leaves existing permissions untouched).
-  if (role >= ROLE.ADMIN && catalog) {
+  // An unchanged permission matrix would turn a routine edit into a sensitive operation.
+  if (
+    role >= ROLE.ADMIN &&
+    catalog?.resources.length &&
+    (userId === undefined || permissionsChanged)
+  ) {
     payload.admin_permissions = normalizeAdminPermissions(
       data.admin_permissions as AdminPermissionMatrix | undefined,
       catalog
@@ -107,6 +111,22 @@ export function transformFormDataToPayload(
   }
 
   return payload
+}
+
+/** Select the server verification scope for sensitive user changes. */
+export function getUserVerificationOperation(
+  payload: UserFormData & { id?: number }
+): VerificationOperation | undefined {
+  if (payload.id === undefined) {
+    if ((payload.role ?? ROLE.USER) >= ROLE.ADMIN) {
+      return { scope: 'admin.user.create', context: { role: payload.role } }
+    }
+    return undefined
+  }
+  if (payload.password || payload.admin_permissions !== undefined) {
+    return { scope: 'admin.user.update', context: { user_id: payload.id } }
+  }
+  return undefined
 }
 
 /**

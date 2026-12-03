@@ -105,7 +105,7 @@ export function useSecureVerification(
       } catch (error) {
         const message =
           error instanceof Error
-            ? error.message
+            ? i18next.t(error.message)
             : i18next.t('Verification failed')
         toast.error(message)
         onError?.(error)
@@ -206,7 +206,7 @@ export function useSecureVerification(
       } catch (error) {
         const message =
           error instanceof Error
-            ? error.message
+            ? i18next.t(error.message)
             : i18next.t('Verification failed')
         toast.error(message)
         onError?.(error)
@@ -257,7 +257,7 @@ export function useSecureVerification(
       } catch (error) {
         if (isVerificationRequiredError(error)) {
           const info = extractVerificationInfo(error)
-          toast.info(info.message)
+          toast.info(i18next.t(info.message))
           await startVerification(apiCall, config)
           return null
         }

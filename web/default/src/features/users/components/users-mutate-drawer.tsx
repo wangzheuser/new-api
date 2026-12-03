@@ -63,6 +63,10 @@ import {
 } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
   EMPTY_PERMISSION_CATALOG,
@@ -73,6 +77,7 @@ import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { AuthOperationError } from '@/lib/secure-verification'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -88,6 +93,7 @@ import {
   type UserFormValues,
   USER_FORM_DEFAULT_VALUES,
   transformFormDataToPayload,
+  getUserVerificationOperation,
   transformUserToFormDefaults,
 } from '../lib'
 import type { User } from '../types'
@@ -135,6 +141,8 @@ export function UsersMutateDrawer({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
   const [loadedUser, setLoadedUser] = useState<User>()
+  const security = useSecureVerification()
+  const { cancel: cancelVerification } = security
   const groupSnapshot =
     loadedUser?.id === currentRow?.id ? loadedUser : currentRow
 
@@ -162,6 +170,7 @@ export function UsersMutateDrawer({
   // Load existing data when updating
   useEffect(() => {
     let active = true
+    cancelVerification()
     if (open && isUpdate && currentRow) {
       void getUser(currentRow.id)
         .then((result) => {
@@ -180,7 +189,7 @@ export function UsersMutateDrawer({
     return () => {
       active = false
     }
-  }, [open, isUpdate, currentRow, form])
+  }, [open, isUpdate, currentRow, form, cancelVerification])
 
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
@@ -188,6 +197,7 @@ export function UsersMutateDrawer({
 
   const currentQuotaRaw = form.watch('quota_dollars') || 0
   const selectedRole = form.watch('role')
+  const { dirtyFields } = form.formState
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
 
@@ -208,30 +218,64 @@ export function UsersMutateDrawer({
       const payload = transformFormDataToPayload(
         data,
         currentRow?.id,
-        permissionCatalog
+        permissionCatalog,
+        canEditAdminPermissions && Boolean(dirtyFields.admin_permissions)
       )
-      const result = isUpdate
-        ? await updateUser(payload as typeof payload & { id: number })
-        : await createUser(payload)
-
-      if (result.success) {
-        toast.success(
-          isUpdate
-            ? t(SUCCESS_MESSAGES.USER_UPDATED)
-            : t(SUCCESS_MESSAGES.USER_CREATED)
-        )
-        onOpenChange(false)
-        triggerRefresh()
-      } else {
-        toast.error(
-          result.message ||
-            (isUpdate
-              ? t(ERROR_MESSAGES.UPDATE_FAILED)
-              : t(ERROR_MESSAGES.CREATE_FAILED))
-        )
+      const save = async (proofToken?: string) => {
+        try {
+          const result =
+            payload.id !== undefined
+              ? await updateUser(
+                  payload as typeof payload & { id: number },
+                  proofToken
+                )
+              : await createUser(payload, proofToken)
+          if (!result.success) {
+            throw new Error(
+              result.message ||
+                (isUpdate
+                  ? ERROR_MESSAGES.UPDATE_FAILED
+                  : ERROR_MESSAGES.CREATE_FAILED)
+            )
+          }
+          toast.success(
+            t(
+              isUpdate
+                ? SUCCESS_MESSAGES.USER_UPDATED
+                : SUCCESS_MESSAGES.USER_CREATED
+            )
+          )
+          onOpenChange(false)
+          triggerRefresh()
+          return result
+        } catch (error) {
+          const failure = AuthOperationError.from(
+            error,
+            isUpdate
+              ? ERROR_MESSAGES.UPDATE_FAILED
+              : ERROR_MESSAGES.CREATE_FAILED
+          )
+          throw new AuthOperationError(t(failure.message), failure.code, {
+            cause: failure,
+          })
+        }
       }
-    } catch {
-      toast.error(t(ERROR_MESSAGES.UNEXPECTED))
+      const operation = getUserVerificationOperation(payload)
+      if (operation) {
+        await security.startVerification(save, {
+          operation,
+          title: t('Security verification'),
+          description: t(
+            'Confirm your identity before saving sensitive user changes.'
+          ),
+        })
+      } else {
+        await save()
+      }
+    } catch (error) {
+      toast.error(
+        t(AuthOperationError.from(error, ERROR_MESSAGES.UNEXPECTED).message)
+      )
     } finally {
       setIsSubmitting(false)
     }
@@ -250,7 +294,7 @@ export function UsersMutateDrawer({
   return (
     <>
       <Sheet
-        open={open}
+        open={open && !security.open}
         onOpenChange={(v) => {
           onOpenChange(v)
           if (!v) {
@@ -474,6 +518,13 @@ export function UsersMutateDrawer({
                       <FormItem>
                         <FormLabel>{t('Per-user concurrency')}</FormLabel>
                         <Select
+                          items={[
+                            {
+                              value: 'inherit',
+                              label: t('Inherit group limit'),
+                            },
+                            { value: 'custom', label: t('Custom limit') },
+                          ]}
                           value={
                             (field.value ?? 0) === 0 ? 'inherit' : 'custom'
                           }
@@ -677,12 +728,30 @@ export function UsersMutateDrawer({
             <SheetClose render={<Button variant='outline' />}>
               {t('Close')}
             </SheetClose>
-            <Button form='user-form' type='submit' disabled={isSubmitting}>
+            <Button
+              form='user-form'
+              type='submit'
+              disabled={isSubmitting || security.isLoading}
+            >
               {isSubmitting ? t('Saving...') : t('Save changes')}
             </Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>
+
+      <SecureVerificationDialog
+        open={security.open}
+        onOpenChange={(open) => !open && security.cancel()}
+        methods={security.methods}
+        state={security.state}
+        onVerify={(method, code) => {
+          void security.executeVerification(method, code).catch(() => {})
+        }}
+        onCancel={security.cancel}
+        onCodeChange={security.setCode}
+        onMethodChange={security.switchMethod}
+        onOAuthProviderChange={security.setOAuthProvider}
+      />
 
       {/* Adjust Quota Dialog */}
       {currentRow && (

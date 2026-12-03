@@ -29,5 +29,6 @@ export {
   type UserFormValues,
   USER_FORM_DEFAULT_VALUES,
   transformFormDataToPayload,
+  getUserVerificationOperation,
   transformUserToFormDefaults,
 } from './user-form'
