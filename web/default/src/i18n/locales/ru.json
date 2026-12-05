@@ -162,6 +162,7 @@
     "Account Info": "Информация об аккаунте",
     "Account used when authenticating with the SMTP server": "Учетная запись, используемая при аутентификации с SMTP-сервером",
     "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.": "Меняется только учёт. Реальные поля кэша, включая нули, приоритетны. По умолчанию: создание 20%, чтение 60%, независимые выборки.",
+    "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.": "Изменяется только расчёт оплаты. Реальное использование кэша у провайдера имеет приоритет. Если данные отсутствуют или равны нулю, используется симуляция. По умолчанию: создание 20%, чтение 60%; срабатывания независимы.",
     "acknowledge the related legal risks": "признаю связанные правовые риски",
     "Across all groups": "По всем группам",
     "Action": "Действие",

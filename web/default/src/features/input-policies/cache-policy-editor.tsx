@@ -46,7 +46,7 @@ export function CachePolicyEditor({ value, onChange, channel = false }: Props) {
       </legend>
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.'
+          'Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.'
         )}
       </p>
       {channel ? (

@@ -162,6 +162,7 @@
     "Account Info": "Thông tin tài khoản",
     "Account used when authenticating with the SMTP server": "Tài khoản được sử dụng khi xác thực với máy chủ SMTP",
     "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.": "Chỉ điều chỉnh tính phí. Dữ liệu bộ nhớ đệm thực, kể cả 0, luôn ưu tiên. Mặc định: tạo 20%, đọc 60%, lấy mẫu độc lập.",
+    "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.": "Chỉ điều chỉnh lượng sử dụng để tính phí. Ưu tiên lượng bộ nhớ đệm thực tế từ nhà cung cấp. Nếu thiếu hoặc toàn bộ bằng 0, dùng mô phỏng. Mặc định: tạo 20%, đọc 60%; lấy mẫu độc lập.",
     "acknowledge the related legal risks": "thừa nhận các rủi ro pháp lý liên quan",
     "Across all groups": "Trên mọi nhóm",
     "Action": "Hành động",

@@ -17,11 +17,13 @@ func (info *RelayInfo) ObserveCacheUsage(format types.RelayFormat, body []byte) 
 	}
 	root := gjson.ParseBytes(body)
 	var usages []gjson.Result
+	var cacheDetails []string
 	paths := []string{}
 	switch format {
 	case types.RelayFormatOpenAI:
 		usages = append(usages, root.Get("usage"))
-		paths = []string{"prompt_tokens_details.cached_tokens", "prompt_tokens_details.cache_write_tokens", "prompt_tokens_details.cached_creation_tokens", "input_tokens_details.cached_tokens", "cached_tokens", "prompt_cache_hit_tokens"}
+		paths = []string{"prompt_tokens_details.cached_tokens", "prompt_tokens_details.cache_write_tokens", "prompt_tokens_details.cached_creation_tokens", "input_tokens_details.cached_tokens", "input_tokens_details.cache_write_tokens", "input_tokens_details.cached_creation_tokens", "cached_tokens", "prompt_cache_hit_tokens"}
+		cacheDetails = []string{"prompt_tokens_details.cached_tokens_details", "prompt_tokens_details.cache_write_tokens_details", "input_tokens_details.cached_tokens_details", "input_tokens_details.cache_write_tokens_details"}
 		for _, choice := range root.Get("choices").Array() {
 			usages = append(usages, choice.Get("usage"))
 		}
@@ -31,9 +33,11 @@ func (info *RelayInfo) ObserveCacheUsage(format types.RelayFormat, body []byte) 
 	case types.RelayFormatOpenAIResponses:
 		usages = []gjson.Result{root.Get("usage"), root.Get("response.usage")}
 		paths = []string{"input_tokens_details.cached_tokens", "input_tokens_details.cache_write_tokens", "input_tokens_details.cached_creation_tokens"}
+		cacheDetails = []string{"input_tokens_details.cached_tokens_details", "input_tokens_details.cache_write_tokens_details"}
 	case types.RelayFormatClaude:
 		usages = []gjson.Result{root.Get("usage"), root.Get("message.usage")}
 		paths = []string{"cache_read_input_tokens", "cache_creation_input_tokens", "claude_cache_creation_5_m_tokens", "claude_cache_creation_1_h_tokens"}
+		cacheDetails = []string{"cache_creation"}
 	case types.RelayFormatGemini:
 		usages = []gjson.Result{root.Get("usageMetadata")}
 		paths = []string{"cachedContentTokenCount"}
@@ -62,8 +66,8 @@ func (info *RelayInfo) ObserveCacheUsage(format types.RelayFormat, body []byte) 
 				observeCacheField(s, v)
 			}
 		}
-		if format == types.RelayFormatClaude {
-			if v := u.Get("cache_creation"); v.Exists() {
+		for _, path := range cacheDetails {
+			if v := u.Get(path); v.Exists() {
 				if !v.IsObject() {
 					s.Presence = "invalid"
 				} else {
@@ -77,11 +81,14 @@ func (info *RelayInfo) ObserveCacheUsage(format types.RelayFormat, body []byte) 
 	}
 }
 
-// observeCacheField keeps explicit zero distinct from absence and never clears an invalid observation.
+// observeCacheField retains field presence and positive usage across every stream frame.
 func observeCacheField(s *CacheUsageState, v gjson.Result) {
 	if v.Type != gjson.Number || v.Float() < 0 || math.Trunc(v.Float()) != v.Float() || v.Float() > 2147483647 {
 		s.Presence = "invalid"
 		return
+	}
+	if v.Int() > 0 {
+		s.HasCache = true
 	}
 	if s.Presence != "invalid" {
 		s.Presence = "present"

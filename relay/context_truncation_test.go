@@ -124,6 +124,50 @@ func TestInputPolicyAttemptIsolation(t *testing.T) {
 		assert.Equal(t, window == 256, info.ContextTruncation.Applied)
 		assert.Len(t, original.Messages, 2)
 		assert.Empty(t, info.CacheUsageSimulation.Reason)
+		assert.False(t, info.CacheUsageSimulation.HasCache)
+		info.ObserveCacheUsage(types.RelayFormatOpenAI, []byte(`{"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":400}}}`))
+		assert.True(t, info.CacheUsageSimulation.HasCache)
+	}
+}
+
+// TestInputPolicyCacheHistoryEligibility keeps normal text history eligible without hiding later media.
+func TestInputPolicyCacheHistoryEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, reason string
+		chat               bool
+	}{
+		{"encrypted reasoning and compaction", `{"model":"MODEL_X","max_output_tokens":10,"input":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"compaction","encrypted_content":"opaque"},{"role":"user","content":"latest"}]}`, "", false},
+		{"custom tool text", `{"model":"MODEL_X","max_output_tokens":10,"input":[{"type":"custom_tool_call","call_id":"a","input":"lookup"},{"type":"custom_tool_call_output","call_id":"a","output":"result"},{"role":"user","content":"latest"}]}`, "", false},
+		{"legacy tool text", `{"model":"MODEL_X","max_tokens":10,"messages":[{"role":"assistant","function_call":{"name":"lookup","arguments":"{}"}},{"role":"function","name":"lookup","content":"result"},{"role":"user","content":"latest"}]}`, "", true},
+		{"image after reasoning", `{"model":"MODEL_X","input":[{"type":"reasoning","encrypted_content":"opaque"},{"role":"user","content":[{"type":"input_image","image_url":"url"}]}]}`, "multimodal", false},
+		{"custom tool image", `{"model":"MODEL_X","input":[{"type":"custom_tool_call_output","output":[{"type":"input_image","image_url":"url"}]}]}`, "multimodal", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			var request dto.Request = &dto.OpenAIResponsesRequest{}
+			if tc.chat {
+				request = &dto.GeneralOpenAIRequest{}
+			}
+			require.NoError(t, common.Unmarshal([]byte(tc.body), request))
+			before, err := common.Marshal(request)
+			require.NoError(t, err)
+			info := convertedResponsesViaChatTestInfo("http://127.0.0.1", false)
+			info.ChannelOtherSettings.ContextTruncation = &dto.ContextTruncationPolicy{Models: map[string]dto.ContextTruncationRule{"MODEL_X": {Mode: "off"}}}
+			info.CacheUsageSimulation = &relaycommon.CacheUsageState{Presence: "unknown"}
+			info.PriceData = types.PriceData{ModelRatio: 1, CompletionRatio: 2, CacheRatio: 0.1, CacheCreationRatio: 1.25, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+			reserve := &reserveCapture{}
+			info.Billing = reserve
+			info.SetEstimatePromptTokens(1000)
+			require.Nil(t, prepareTextInputPolicies(c, info, request, false))
+			assert.Equal(t, tc.reason, info.CacheUsageSimulation.Reason)
+			if tc.reason == "" {
+				assert.GreaterOrEqual(t, reserve.target, 1095, "reserve must cover simulated cache creation")
+			}
+			after, err := common.Marshal(request)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(before), string(after), "cache eligibility must not rewrite request history")
+		})
 	}
 }
 

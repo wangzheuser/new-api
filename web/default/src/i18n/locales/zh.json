@@ -162,6 +162,7 @@
     "Account Info": "账户信息",
     "Account used when authenticating with the SMTP server": "用于与 SMTP 服务器进行身份验证的账户",
     "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.": "仅调整计费用量。上游只要返回缓存字段（包括 0）就优先使用真实数据。默认创建概率 20%、读取概率 60%，分别独立抽取。",
+    "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.": "仅调整计费用量。上游实际缓存用量优先；缓存用量缺失或全为 0 时按配置模拟。默认创建概率 20%、读取概率 60%，分别独立抽取。",
     "acknowledge the related legal risks": "确认相关法律风险",
     "Across all groups": "跨所有分组",
     "Action": "操作",

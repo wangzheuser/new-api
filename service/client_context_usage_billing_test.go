@@ -20,6 +20,7 @@ func TestClientContextUsageBillingIsolation(t *testing.T) {
 		info.CacheUsageSimulation.Presence = "present"
 		original := &dto.Usage{PromptTokens: 114482, CompletionTokens: 40, TotalTokens: 114522, UsageSemantic: "openai"}
 		baseline := applyContextTruncationBilling(ctx, info, original)
+		baseline = applyCacheUsageSimulation(ctx, info, baseline)
 		baselineQuota := calculateTextQuotaSummary(ctx, info, baseline).Quota
 		body := []byte(`{"usage":{"prompt_tokens":114482,"completion_tokens":40,"total_tokens":114522}}`)
 		_, _ = relaycommon.RewriteClientContextUsageJSON(body, types.RelayFormatOpenAI, info.ContextTruncation, 200)
@@ -31,7 +32,7 @@ func TestClientContextUsageBillingIsolation(t *testing.T) {
 		assert.EqualValues(t, max(before, 114482), info.ContextTruncation.Reported)
 		assert.Equal(t, 114482, original.PromptTokens)
 		assert.EqualValues(t, before, BuildTieredTokenParams(billing, false, billingexpr.UsedVars("p+c+len")).Len)
-		assert.False(t, info.CacheUsageSimulation.Applied)
+		assert.True(t, info.CacheUsageSimulation.Applied)
 		other := map[string]any{}
 		AppendInputPolicyLog(other, info)
 		admin, ok := other["admin_info"].(map[string]any)

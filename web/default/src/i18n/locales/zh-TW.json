@@ -162,6 +162,7 @@
     "Account Info": "用戶資訊",
     "Account used when authenticating with the SMTP server": "用於與 SMTP 伺服器進行身份驗證的用戶",
     "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.": "僅用於計費。實際上游快取欄位（包括零值）始終優先。預設值：建立 20%、讀取 60%；樣本彼此獨立。",
+    "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.": "僅調整計費用量。優先採用上游實際快取用量；快取用量缺失或全為 0 時依設定模擬。預設建立機率 20%、讀取機率 60%，分別獨立抽取。",
     "acknowledge the related legal risks": "確認相關法律風險",
     "Across all groups": "跨所有分組",
     "Action": "操作",
