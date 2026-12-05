@@ -1403,6 +1403,30 @@ func TestRespondMultiKeyConnectionTestMasksSensitiveError(t *testing.T) {
 	assert.NotContains(t, response["message"], "sk-secret-value")
 }
 
+func TestRespondChannelConnectionTimeoutReturnsTargetedKeyResult(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	keyIndex := 1
+
+	respondChannelConnectionTimeout(
+		c,
+		42,
+		time.Now().Add(-time.Second),
+		testResult{upstreamStatus: http.StatusOK},
+		&keyIndex,
+		"fixture-pool-version",
+	)
+
+	var response map[string]any
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.Equal(t, false, response["success"])
+	assert.Equal(t, float64(1), response["key_index"])
+	assert.Equal(t, "fixture-pool-version", response["key_pool_version"])
+	assert.Equal(t, "response_error", response["classification"])
+	assert.Equal(t, "channel_test_timeout", response["error_code"])
+}
+
 func TestBuildChannelTestTargetsPassiveRecoveryExpandsAutoDisabledKeys(t *testing.T) {
 	channels := []*model.Channel{
 		{

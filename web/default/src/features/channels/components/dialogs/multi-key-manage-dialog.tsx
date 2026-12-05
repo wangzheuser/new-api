@@ -29,7 +29,7 @@ import {
   Power,
   PowerOff,
 } from 'lucide-react'
-import { useState, useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -38,6 +38,8 @@ import { StaticDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { ComboboxInput } from '@/components/ui/combobox-input'
+import { Label } from '@/components/ui/label'
 import {
   Progress,
   ProgressLabel,
@@ -52,6 +54,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -71,6 +75,18 @@ import {
   getMultiKeyTestActionIndexes,
   isDestructiveAction,
 } from '../../lib'
+import {
+  CHANNEL_TEST_ENDPOINTS,
+  channelTestEndpointSupportsStream,
+} from '../../lib/channel-test-endpoints'
+import {
+  DEFAULT_CHANNEL_TEST_PROMPT,
+  MAX_CHANNEL_TEST_PROMPT_BYTES,
+  getChannelTestPromptByteLength,
+  readChannelTestPrompt,
+  writeChannelTestPrompt,
+} from '../../lib/channel-test-prompt'
+import { parseModelsList } from '../../lib/channel-utils'
 import type {
   KeyStatus,
   MultiKeyConfirmAction,
@@ -109,6 +125,31 @@ export function MultiKeyManageDialog({
 }: MultiKeyManageDialogProps) {
   const { t } = useTranslation()
   const { currentRow } = useChannels()
+  const testModels = useMemo(
+    () => parseModelsList(currentRow?.models ?? ''),
+    [currentRow?.models]
+  )
+  const preferredTestModel = currentRow?.test_model?.trim()
+  const initialTestModel =
+    preferredTestModel && testModels.includes(preferredTestModel)
+      ? preferredTestModel
+      : (testModels[0] ?? '')
+  const [testModel, setTestModel] = useState(initialTestModel)
+  const [endpointType, setEndpointType] = useState('auto')
+  const [isStreamTest, setIsStreamTest] = useState(false)
+  const [testPrompt, setTestPrompt] = useState(() =>
+    currentRow
+      ? readChannelTestPrompt(currentRow.id)
+      : DEFAULT_CHANNEL_TEST_PROMPT
+  )
+  const endpointSelectItems = useMemo(
+    () =>
+      CHANNEL_TEST_ENDPOINTS.map((option) => ({
+        value: option.value,
+        label: t(option.label),
+      })),
+    [t]
+  )
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditSensitive = hasPermission(
@@ -141,11 +182,31 @@ export function MultiKeyManageDialog({
   const [detailsResult, setDetailsResult] = useState<MultiKeyTestResult | null>(
     null
   )
+  const streamDisabled = !channelTestEndpointSupportsStream(endpointType)
+  const effectiveStreamTest = !streamDisabled && isStreamTest
+  const testPromptByteLength = useMemo(
+    () => getChannelTestPromptByteLength(testPrompt),
+    [testPrompt]
+  )
+  const testPromptError = useMemo(() => {
+    if (!testPrompt.trim()) return t('Test prompt is required.')
+    if (testPromptByteLength > MAX_CHANNEL_TEST_PROMPT_BYTES) {
+      return t('Test prompt must not exceed 16 KiB.')
+    }
+    return undefined
+  }, [t, testPrompt, testPromptByteLength])
+  const isTestSettingsValid = Boolean(testModel && !testPromptError)
   const multiKeyTest = useMultiKeyTest({
     channelId: currentRow?.id ?? 0,
     open,
     keyPoolVersion,
+    model: testModel,
+    endpointType,
+    stream: effectiveStreamTest,
+    userPrompt: testPrompt,
   })
+  const hasActiveTest =
+    multiKeyTest.runState === 'running' || multiKeyTest.testingKeys.size > 0
 
   // Reset and load data when dialog opens
   useEffect(() => {
@@ -160,6 +221,10 @@ export function MultiKeyManageDialog({
       setNowSeconds(Date.now() / 1000)
       setCurrentPage(1)
       setStatusFilter(null)
+      setTestModel(initialTestModel)
+      setEndpointType('auto')
+      setIsStreamTest(false)
+      setTestPrompt(readChannelTestPrompt(currentRow.id))
       multiKeyTest.reset()
       void loadKeyStatus(1, pageSize, null)
     }
@@ -365,7 +430,7 @@ export function MultiKeyManageDialog({
   }
 
   const startAllKeyTests = async () => {
-    if (!currentRow || keyCount <= 0) return
+    if (!currentRow || keyCount <= 0 || !isTestSettingsValid) return
     await multiKeyTest.startBatch(
       Array.from({ length: keyCount }, (_, index) => index),
       true
@@ -409,6 +474,132 @@ export function MultiKeyManageDialog({
         bodyClassName='space-y-4'
       >
         <div className='flex min-h-0 flex-1 flex-col space-y-4 overflow-hidden'>
+          <section className='bg-muted/25 shrink-0 space-y-3 rounded-md border p-3'>
+            <h2 className='text-sm font-medium'>{t('Test settings')}</h2>
+            <div className='grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(180px,1fr)_minmax(260px,1.4fr)_minmax(150px,0.6fr)]'>
+              <div className='grid min-w-0 gap-2'>
+                <Label htmlFor='multi-key-test-model'>{t('Model')}</Label>
+                {testModels.length > 0 ? (
+                  <ComboboxInput
+                    id='multi-key-test-model'
+                    value={testModel}
+                    options={testModels.map((model) => ({
+                      value: model,
+                      label: model,
+                    }))}
+                    onValueChange={(value) => {
+                      setTestModel(value)
+                      multiKeyTest.reset()
+                      setDetailsResult(null)
+                    }}
+                    placeholder={t('Select a model')}
+                    disabled={hasActiveTest}
+                    className='w-full'
+                  />
+                ) : (
+                  <p className='text-muted-foreground flex h-9 items-center text-sm'>
+                    {t('No channel models configured.')}
+                  </p>
+                )}
+              </div>
+
+              <div className='grid min-w-0 gap-2'>
+                <Label htmlFor='multi-key-test-endpoint'>
+                  {t('Endpoint Type')}
+                </Label>
+                <Select
+                  items={endpointSelectItems}
+                  value={endpointType}
+                  disabled={hasActiveTest}
+                  onValueChange={(value) => {
+                    if (value === null) return
+                    setEndpointType(value)
+                    if (!channelTestEndpointSupportsStream(value)) {
+                      setIsStreamTest(false)
+                    }
+                    multiKeyTest.reset()
+                    setDetailsResult(null)
+                  }}
+                >
+                  <SelectTrigger
+                    id='multi-key-test-endpoint'
+                    className='w-full min-w-0'
+                  >
+                    <SelectValue
+                      className='min-w-0 truncate'
+                      placeholder={t('Auto detect (default)')}
+                    />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      {endpointSelectItems.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className='grid content-start gap-2'>
+                <Label htmlFor='multi-key-test-stream'>
+                  {t('Stream Mode')}
+                </Label>
+                <div className='flex h-9 items-center gap-2'>
+                  <Switch
+                    id='multi-key-test-stream'
+                    checked={effectiveStreamTest}
+                    onCheckedChange={(checked) => {
+                      setIsStreamTest(checked)
+                      multiKeyTest.reset()
+                      setDetailsResult(null)
+                    }}
+                    disabled={streamDisabled || hasActiveTest}
+                  />
+                  <span className='text-sm'>
+                    {effectiveStreamTest ? t('Enabled') : t('Disabled')}
+                  </span>
+                </div>
+                <p className='text-muted-foreground text-xs'>
+                  {streamDisabled
+                    ? t('The selected endpoint does not support streaming.')
+                    : t('Enable streaming mode for the test request.')}
+                </p>
+              </div>
+            </div>
+
+            <div className='grid gap-2'>
+              <Label htmlFor='multi-key-test-prompt'>{t('Test Prompt')}</Label>
+              <Textarea
+                id='multi-key-test-prompt'
+                value={testPrompt}
+                onChange={(event) => {
+                  const prompt = event.target.value
+                  setTestPrompt(prompt)
+                  writeChannelTestPrompt(currentRow.id, prompt)
+                  multiKeyTest.reset()
+                  setDetailsResult(null)
+                }}
+                rows={2}
+                maxLength={MAX_CHANNEL_TEST_PROMPT_BYTES}
+                disabled={hasActiveTest}
+                aria-invalid={Boolean(testPromptError)}
+              />
+              {testPromptError ? (
+                <p role='alert' className='text-destructive text-xs'>
+                  {testPromptError}
+                </p>
+              ) : (
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Testing sends a real upstream request and may incur provider charges. Custom prompts use a maximum output of 1024 tokens.'
+                  )}
+                </p>
+              )}
+            </div>
+          </section>
+
           {/* Statistics */}
           <div className='grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4'>
             <StatisticsCard
@@ -499,7 +690,12 @@ export function MultiKeyManageDialog({
                   variant='default'
                   size='sm'
                   onClick={() => void startAllKeyTests()}
-                  disabled={!keyPoolVersion || keyCount === 0}
+                  disabled={
+                    !keyPoolVersion ||
+                    keyCount === 0 ||
+                    !isTestSettingsValid ||
+                    hasActiveTest
+                  }
                 >
                   <Play className='h-4 w-4' />
                   {t('Test all keys')}
@@ -514,6 +710,7 @@ export function MultiKeyManageDialog({
                     onClick={() =>
                       void multiKeyTest.startBatch(abnormalIndexes)
                     }
+                    disabled={hasActiveTest || !isTestSettingsValid}
                   >
                     <RotateCw className='h-4 w-4' />
                     {t('Retest abnormal')}
@@ -721,6 +918,7 @@ export function MultiKeyManageDialog({
                         status={key.status}
                         temporaryDisabled={key.temporary_disabled}
                         canDelete={canEditSensitive}
+                        testDisabled={!isTestSettingsValid || hasActiveTest}
                         hasTestResult={multiKeyTest.results.has(key.index)}
                         isTesting={multiKeyTest.testingKeys.has(key.index)}
                         onTest={(keyIndex) =>

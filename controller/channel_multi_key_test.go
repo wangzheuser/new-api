@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +42,7 @@ func TestMultiKeyManagement(t *testing.T) {
 	model.LOG_DB = database
 	common.SetLogDatabaseType(common.MainDatabaseType())
 	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.AuditLog{}))
-	root := &model.User{Username: "multi-key-review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	root := &model.User{Username: "multi-key-review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default", Quota: 1_000_000}
 	require.NoError(t, database.Create(root).Error)
 	t.Cleanup(func() { require.NoError(t, database.Unscoped().Delete(root).Error) })
 	versionQuery := "SELECT VERSION()"
@@ -142,6 +144,13 @@ func TestMultiKeyManagement(t *testing.T) {
 		}, "GET", "/api/channel/test?key_index=1&key_pool_version="+list.Data.KeyPoolVersion, ""))
 		assert.False(t, staleTest.Success)
 		assert.Equal(t, "key_pool_changed", staleTest.Error)
+		stalePromptTest := parse(newRequest(func(c *gin.Context) {
+			c.AddParam("id", fmt.Sprint(ch.Id))
+			TestChannelConnectionPrompt(c)
+		}, http.MethodPost, fmt.Sprintf("/api/channel/test/%d/connection", ch.Id),
+			fmt.Sprintf(`{"model":"test-model","user_prompt":"hi","key_index":0,"key_pool_version":%q}`, list.Data.KeyPoolVersion)))
+		assert.False(t, stalePromptTest.Success)
+		assert.Equal(t, "key_pool_changed", stalePromptTest.Error)
 		saved := load()
 		assert.Equal(t, "B", saved.GetKeys()[0])
 		assert.Equal(t, common.ChannelStatusManuallyDisabled, saved.ChannelInfo.MultiKeyStatusList[0])
@@ -187,6 +196,84 @@ func TestMultiKeyManagement(t *testing.T) {
 		var rejectedAudit model.AuditLog
 		require.NoError(t, database.Where("action = ? AND success = ?", "channel.multi_key_manage", false).Last(&rejectedAudit).Error)
 		assert.False(t, rejectedAudit.Success)
+	})
+
+	t.Run("connection test uses configured request and selected key", func(t *testing.T) {
+		oldModelPrice := ratio_setting.ModelPrice2JSONString()
+		t.Cleanup(func() {
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldModelPrice))
+		})
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"test-model":0.01}`))
+		type capturedRequest struct {
+			path          string
+			authorization string
+			body          []byte
+		}
+		captured := make(chan capturedRequest, 1)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			captured <- capturedRequest{
+				path:          r.URL.Path,
+				authorization: r.Header.Get("Authorization"),
+				body:          body,
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`)
+		}))
+		defer upstream.Close()
+
+		baseURL := upstream.URL
+		channel := &model.Channel{
+			Name: t.Name(), Type: constant.ChannelTypeOpenAI,
+			Key: "unused-key\nselected-key", Status: common.ChannelStatusEnabled,
+			BaseURL: &baseURL, Models: "test-model", Group: "default",
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling},
+		}
+		require.NoError(t, channel.Insert())
+		t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+
+		body := fmt.Sprintf(`{"model":"test-model","user_prompt":"verify selected key","endpoint_type":"openai","stream":false,"key_index":1,"key_pool_version":%q}`, channel.KeyPoolVersion())
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Set("id", root.Id)
+		c.Set("role", common.RoleRootUser)
+		c.AddParam("id", fmt.Sprint(channel.Id))
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/test/connection", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		TestChannelConnectionPrompt(c)
+
+		var result struct {
+			Success        bool   `json:"success"`
+			Message        string `json:"message"`
+			KeyIndex       int    `json:"key_index"`
+			KeyPoolVersion string `json:"key_pool_version"`
+			Classification string `json:"classification"`
+		}
+		require.Equal(t, http.StatusOK, response.Code)
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		assert.Equal(t, 1, result.KeyIndex)
+		assert.Equal(t, channel.KeyPoolVersion(), result.KeyPoolVersion)
+		assert.Equal(t, "available", result.Classification)
+		var unchangedRoot model.User
+		require.NoError(t, database.First(&unchangedRoot, root.Id).Error)
+		assert.Equal(t, root.Quota, unchangedRoot.Quota)
+		assert.Zero(t, unchangedRoot.UsedQuota)
+
+		request := <-captured
+		assert.Equal(t, "/v1/chat/completions", request.path)
+		assert.Equal(t, "Bearer selected-key", request.authorization)
+		var payload struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		require.NoError(t, common.Unmarshal(request.body, &payload))
+		assert.Equal(t, "test-model", payload.Model)
+		require.Len(t, payload.Messages, 1)
+		assert.Equal(t, "verify selected key", payload.Messages[0].Content)
 	})
 
 	for _, cacheEnabled := range []bool{false, true} {

@@ -115,6 +115,13 @@ import {
   getSelectedChannelTestModels,
   getChannelTestModelsWithStatus,
 } from '../../lib/channel-test-models'
+import {
+  DEFAULT_CHANNEL_TEST_PROMPT,
+  MAX_CHANNEL_TEST_PROMPT_BYTES,
+  getChannelTestPromptByteLength as getPromptByteLength,
+  readChannelTestPrompt,
+  writeChannelTestPrompt,
+} from '../../lib/channel-test-prompt'
 import type {
   Channel,
   ChannelTestResponseDetails,
@@ -216,43 +223,6 @@ const MODEL_PRICE_ERROR_CODE = 'model_price_error'
 const FAILURE_SUMMARY_MAX_LENGTH = 96
 const BATCH_TEST_CONCURRENCY = 5
 const BATCH_TEST_DELAY_MS = 100
-const DEFAULT_CHANNEL_TEST_PROMPT = 'hi'
-const MAX_CHANNEL_TEST_PROMPT_BYTES = 16 * 1024
-
-/** Returns the browser storage key for one channel's connection-test prompt. */
-function getChannelTestPromptStorageKey(channelId: number) {
-  return `channel-test-prompt:${channelId}`
-}
-
-/** Reads one channel's persisted test prompt without making storage mandatory. */
-function readChannelTestPrompt(channelId: number) {
-  try {
-    return (
-      window.localStorage.getItem(getChannelTestPromptStorageKey(channelId)) ??
-      DEFAULT_CHANNEL_TEST_PROMPT
-    )
-  } catch {
-    return DEFAULT_CHANNEL_TEST_PROMPT
-  }
-}
-
-/** Persists one channel's test prompt while tolerating unavailable storage. */
-function writeChannelTestPrompt(channelId: number, prompt: string) {
-  try {
-    window.localStorage.setItem(
-      getChannelTestPromptStorageKey(channelId),
-      prompt
-    )
-  } catch {
-    // The current test can continue even when browser storage is unavailable.
-  }
-}
-
-/** Measures the UTF-8 payload size used by the backend request limit. */
-function getPromptByteLength(prompt: string) {
-  return new TextEncoder().encode(prompt).length
-}
-
 type FailureStatusDisplay = {
   summary: string
   details?: string

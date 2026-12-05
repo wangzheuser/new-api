@@ -243,13 +243,16 @@ export async function testChannel(
 export async function testMultiKey(
   channelId: number,
   keyIndex: number,
-  keyPoolVersion: string
+  keyPoolVersion: string,
+  request: Pick<
+    ChannelConnectionTestRequest,
+    'model' | 'user_prompt' | 'endpoint_type' | 'stream'
+  >
 ): Promise<Omit<MultiKeyTestResult, 'tested_at'>> {
-  const res = await api.get(
-    `/api/channel/test/${channelId}`,
-    channelActionConfig({
-      params: { key_index: keyIndex, key_pool_version: keyPoolVersion },
-    })
+  const res = await api.post(
+    `/api/channel/test/${channelId}/connection`,
+    { ...request, key_index: keyIndex, key_pool_version: keyPoolVersion },
+    channelActionConfig()
   )
   return res.data
 }

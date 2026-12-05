@@ -19,6 +19,10 @@ type UseMultiKeyTestOptions = {
   channelId: number
   open: boolean
   keyPoolVersion: string
+  model: string
+  endpointType: string
+  stream: boolean
+  userPrompt: string
 }
 
 /** Coordinates targeted key tests while keeping results local to the dialog session. */
@@ -45,7 +49,16 @@ export function useMultiKeyTest(options: UseMultiKeyTestOptions) {
         const response = await testMultiKey(
           options.channelId,
           keyIndex,
-          options.keyPoolVersion
+          options.keyPoolVersion,
+          {
+            model: options.model,
+            endpoint_type:
+              options.endpointType === 'auto'
+                ? undefined
+                : options.endpointType,
+            stream: options.stream,
+            user_prompt: options.userPrompt,
+          }
         )
         result = {
           ...response,
@@ -75,7 +88,14 @@ export function useMultiKeyTest(options: UseMultiKeyTestOptions) {
         }
       }
     },
-    [options.channelId, options.keyPoolVersion]
+    [
+      options.channelId,
+      options.endpointType,
+      options.keyPoolVersion,
+      options.model,
+      options.stream,
+      options.userPrompt,
+    ]
   )
 
   const testKey = useCallback(

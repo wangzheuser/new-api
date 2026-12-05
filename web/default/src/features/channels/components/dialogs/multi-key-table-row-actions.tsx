@@ -28,6 +28,7 @@ type MultiKeyTableRowActionsProps = {
   status: number
   temporaryDisabled: boolean
   canDelete: boolean
+  testDisabled?: boolean
   hasTestResult: boolean
   isTesting: boolean
   onTest: (keyIndex: number) => void
@@ -39,6 +40,7 @@ export function MultiKeyTableRowActions({
   status,
   temporaryDisabled,
   canDelete,
+  testDisabled = false,
   hasTestResult,
   isTesting,
   onTest,
@@ -59,7 +61,7 @@ export function MultiKeyTableRowActions({
         variant='outline'
         size='icon-sm'
         onClick={() => onTest(keyIndex)}
-        disabled={isTesting}
+        disabled={isTesting || testDisabled}
         title={t(hasTestResult ? 'Retest key' : 'Test key')}
       >
         <TestIcon className={isTesting ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />

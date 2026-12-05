@@ -300,6 +300,8 @@ export interface ChannelConnectionTestRequest {
   user_prompt: string
   endpoint_type?: string
   stream?: boolean
+  key_index?: number
+  key_pool_version?: string
 }
 
 export interface ChannelProtocolProbeResponse extends ChannelTestResponse {

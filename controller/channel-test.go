@@ -106,11 +106,13 @@ type channelPromptTestRequest struct {
 }
 
 type channelConnectionTestRequest struct {
-	Images       []channelTestImage `json:"images,omitempty"`
-	Model        string             `json:"model"`
-	UserPrompt   string             `json:"user_prompt"`
-	EndpointType string             `json:"endpoint_type"`
-	Stream       bool               `json:"stream"`
+	Images         []channelTestImage `json:"images,omitempty"`
+	Model          string             `json:"model"`
+	UserPrompt     string             `json:"user_prompt"`
+	EndpointType   string             `json:"endpoint_type"`
+	Stream         bool               `json:"stream"`
+	KeyIndex       *int               `json:"key_index,omitempty"`
+	KeyPoolVersion string             `json:"key_pool_version,omitempty"`
 }
 
 type channelNativeProbeRequest struct {
@@ -1665,6 +1667,16 @@ func testChannelConnectionPrompt(c *gin.Context, timeout time.Duration) {
 			return
 		}
 	}
+	if request.KeyIndex != nil {
+		if *request.KeyIndex < 0 {
+			common.ApiError(c, errors.New("key_index must be a non-negative integer"))
+			return
+		}
+		if request.KeyPoolVersion == "" {
+			common.ApiError(c, errors.New("key_pool_version is required"))
+			return
+		}
+	}
 
 	if err := validateChannelTestImages(request.Images); err != nil {
 		common.ApiError(c, err)
@@ -1675,7 +1687,21 @@ func testChannelConnectionPrompt(c *gin.Context, timeout time.Duration) {
 		return
 	}
 
-	channel, err := model.CacheGetChannel(channelId)
+	var channel *model.Channel
+	if request.KeyIndex != nil {
+		// Targeted tests must use the same persisted ordering as the management list.
+		channel, err = model.GetChannelById(channelId, true)
+		if err != nil {
+			common.ApiErrorT(c, "Channel does not exist")
+			return
+		}
+		if request.KeyPoolVersion != channel.KeyPoolVersion() {
+			respondMultiKeyManageError(c, errMultiKeyPoolChanged)
+			return
+		}
+	} else {
+		channel, err = model.CacheGetChannel(channelId)
+	}
 	if err != nil {
 		channel, err = model.GetChannelById(channelId, true)
 		if err != nil {
@@ -1700,19 +1726,21 @@ func testChannelConnectionPrompt(c *gin.Context, timeout time.Duration) {
 		images:            request.Images,
 		maxOutputTokens:   getChannelConnectionTestMaxOutputTokens(request.UserPrompt),
 		applySystemPrompt: shouldApplySystemPromptForConnectionTest(channel),
+		keyIndex:          request.KeyIndex,
 	})
 	if context.Cause(ctx) == errChannelConnectionTestTimeout {
-		respondChannelConnectionTimeout(c, channelId, tik, result)
+		respondChannelConnectionTimeout(c, channelId, tik, result, request.KeyIndex, channel.KeyPoolVersion())
 		return
 	}
 	respondChannelConnectionTest(c, channel, tik, result, channelTestResponseOptions{
-		includeDetails:     true,
-		updateResponseTime: true,
+		includeDetails:     request.KeyIndex == nil,
+		keyIndex:           request.KeyIndex,
+		updateResponseTime: request.KeyIndex == nil,
 	})
 }
 
 // respondChannelConnectionTimeout reports only observed upstream milestones, not provider content.
-func respondChannelConnectionTimeout(c *gin.Context, channelID int, startedAt time.Time, result testResult) {
+func respondChannelConnectionTimeout(c *gin.Context, channelID int, startedAt time.Time, result testResult, keyIndex *int, keyPoolVersion string) {
 	elapsed := time.Since(startedAt)
 	message := "Channel test timed out"
 	details := gin.H{"phase": "test", "stream": result.isStream}
@@ -1745,6 +1773,24 @@ func respondChannelConnectionTimeout(c *gin.Context, channelID int, startedAt ti
 		}
 	}
 	logger.LogWarn(c, fmt.Sprintf("channel connection test timed out: channel_id=%d duration_ms=%d details=%s", channelID, elapsed.Milliseconds(), common.GetJsonString(details)))
+	if keyIndex != nil {
+		classification := classifyMultiKeyTestResult(result)
+		if classification == "available" {
+			classification = "response_error"
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success":          false,
+			"message":          message,
+			"error_code":       "channel_test_timeout",
+			"key_index":        *keyIndex,
+			"key_pool_version": keyPoolVersion,
+			"classification":   classification,
+			"http_status":      result.upstreamStatus,
+			"time":             elapsed.Seconds(),
+			"data":             details,
+		})
+		return
+	}
 	common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(message), gin.H{
 		"error_code": "channel_test_timeout",
 		"time":       elapsed.Seconds(),
