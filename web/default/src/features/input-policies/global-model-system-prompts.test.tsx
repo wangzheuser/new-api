@@ -89,6 +89,33 @@ test('editing and adding cannot overwrite an existing model or save invalid prom
   assert.deepEqual(original, { first: 'One', second: 'Two' })
 })
 
+test('wildcard rules can be added and renamed alongside exact model IDs', () => {
+  const original = { 'claude-sonnet-5': 'Exact prompt' }
+  const added = updateGlobalModelSystemPrompts(
+    original,
+    null,
+    ' claude-* ',
+    'Family prompt'
+  )
+  assert.ok(added)
+  assert.deepEqual(added, {
+    'claude-sonnet-5': 'Exact prompt',
+    'claude-*': 'Family prompt',
+  })
+  assert.deepEqual(
+    updateGlobalModelSystemPrompts(
+      added,
+      'claude-*',
+      'claude-sonnet-*',
+      'Sonnet prompt'
+    ),
+    {
+      'claude-sonnet-5': 'Exact prompt',
+      'claude-sonnet-*': 'Sonnet prompt',
+    }
+  )
+})
+
 test('configured prompts expose an edit action without changing their displayed text', async () => {
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {} })
@@ -106,4 +133,7 @@ test('configured prompts expose an edit action without changing their displayed 
   assert.match(html, /Existing prompt/)
   assert.match(html, /Edit/)
   assert.match(html, /Remove/)
+  assert.match(html, /Model IDs support \* as a wildcard/)
+  assert.match(html, /Exact model IDs take priority/)
+  assert.match(html, /Model ID or pattern, e.g. claude-\*/)
 })

@@ -197,7 +197,7 @@ func TestSystemPromptResponsesWebSocket(t *testing.T) {
 func TestSystemPromptEstimateSurvivesRealHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
-	require.NoError(t, model_setting.SetSystemPrompt(`{"models":{"gpt-4o":"configured system prompt"}}`))
+	require.NoError(t, model_setting.SetSystemPrompt(`{"models":{"gpt-*":"configured system prompt"}}`))
 	oldPass := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	t.Cleanup(func() {
@@ -273,6 +273,7 @@ func TestSystemPromptEstimateSurvivesRealHandlers(t *testing.T) {
 			require.Equal(t, 1, strings.Count(data, "configured system prompt"))
 			assert.Equal(t, preview.FinalInputTokens, info.GetEstimatePromptTokens(), "injected token estimate must survive the handler")
 			assert.True(t, c.GetBool(string(constant.ContextKeySystemPromptApplied)), "applied prompt audit marker is required")
+			assert.Equal(t, "gpt-*", c.GetString(string(constant.ContextKeySystemPromptModel)))
 		})
 	}
 }
