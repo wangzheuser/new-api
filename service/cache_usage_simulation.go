@@ -20,7 +20,7 @@ func applyCacheUsageSimulation(c *gin.Context, info *relaycommon.RelayInfo, usag
 		state.Reason = "partial_response"
 		return usage
 	}
-	if state.Presence != "absent" {
+	if state.HasCache || (state.Presence != "absent" && state.Presence != "present") {
 		state.Reason = "upstream_cache_" + state.Presence
 		return usage
 	}

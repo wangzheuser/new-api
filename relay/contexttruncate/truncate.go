@@ -22,7 +22,7 @@ type Result struct {
 	BypassReason    string
 }
 
-// Shape identifies the message array and excludes incomplete or multimodal histories.
+// Shape checks cache eligibility without requiring locally readable reasoning or tool history.
 func Shape(body []byte) (field, reason string) {
 	return shape(body, false)
 }
@@ -60,10 +60,21 @@ func shape(body []byte, images bool) (field, reason string) {
 			return "", "multimodal"
 		}
 		kind := m.Get("type").String()
-		if (field == "input" && kind != "" && kind != "message" && kind != "function_call" && kind != "function_call_output" && kind != "reasoning") || m.Get("encrypted_content").Exists() {
+		if field == "input" {
+			switch kind {
+			case "", "message", "function_call", "function_call_output", "reasoning":
+			case "compaction", "custom_tool_call", "custom_tool_call_output":
+				if images {
+					return "", "opaque_history"
+				}
+			default:
+				return "", "opaque_history"
+			}
+		}
+		if images && m.Get("encrypted_content").Exists() {
 			return "", "opaque_history"
 		}
-		if m.Get("function_call").Exists() || m.Get("role").String() == "function" {
+		if images && (m.Get("function_call").Exists() || m.Get("role").String() == "function") {
 			return "", "legacy_tool_history"
 		}
 		blocks := m.Get("content")
@@ -76,7 +87,11 @@ func shape(body []byte, images bool) (field, reason string) {
 			}
 			continue
 		}
-		for _, b := range blocks.Array() {
+		cacheBlocks := blocks.Array()
+		if kind == "function_call_output" || kind == "custom_tool_call_output" {
+			cacheBlocks = append(cacheBlocks, m.Get("output").Array()...)
+		}
+		for _, b := range cacheBlocks {
 			t := b.Get("type").String()
 			if t == "image" || t == "image_url" || t == "input_image" || t == "input_audio" || t == "audio" || t == "file" || t == "document" || t == "input_file" || b.Get("inlineData").Exists() || b.Get("fileData").Exists() || b.Get("inline_data").Exists() || b.Get("file_data").Exists() {
 				return "", "multimodal"

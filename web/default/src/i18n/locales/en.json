@@ -162,6 +162,7 @@
     "Account Info": "Account Info",
     "Account used when authenticating with the SMTP server": "Account used when authenticating with the SMTP server",
     "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.": "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.",
+    "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.": "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.",
     "acknowledge the related legal risks": "acknowledge the related legal risks",
     "Across all groups": "Across all groups",
     "Action": "Action",

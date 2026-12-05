@@ -13,6 +13,7 @@ type CacheUsageState struct {
 	Source   string                         `json:"source"`
 	Presence string                         `json:"presence"`
 	HasInput bool                           `json:"-"`
+	HasCache bool                           `json:"-"`
 	Reason   string                         `json:"reason,omitempty"`
 	Applied  bool                           `json:"applied"`
 	Creation int                            `json:"creation"`

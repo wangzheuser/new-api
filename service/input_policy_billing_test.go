@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // inputPolicyBillingInfo provides explicit prices and deterministic independent cache draws.
@@ -54,6 +56,7 @@ func TestInputPolicyRealCacheAndPartialResponse(t *testing.T) {
 	for _, state := range []string{"present", "invalid", "unknown"} {
 		info := inputPolicyBillingInfo()
 		info.CacheUsageSimulation.Presence = state
+		info.CacheUsageSimulation.HasCache = state == "present"
 		usage := &dto.Usage{PromptTokens: 100, CompletionTokens: 10, UsageSemantic: "openai"}
 		got := applyCacheUsageSimulation(ctx, info, usage)
 		assert.Same(t, usage, got)
@@ -127,6 +130,113 @@ func TestInputPolicyWalletSettlement(t *testing.T) {
 			assert.Equal(t, !partial, info.CacheUsageSimulation.Applied)
 			assert.Equal(t, 100, usage.PromptTokens)
 		})
+	}
+}
+
+// runCacheFallbackAccountingCases verifies raw observations, actual charges and one consume log per request.
+func runCacheFallbackAccountingCases(t *testing.T, db, logDB *gorm.DB) {
+	t.Helper()
+	for _, tiered := range []bool{false, true} {
+		for index, tc := range []struct {
+			name             string
+			format           types.RelayFormat
+			frames           []string
+			samples          [2]int
+			read, write      int
+			wantRead, wantCC int
+			wantQuota        int
+			reason           string
+		}{
+			{"chat missing", types.RelayFormatOpenAI, []string{`{"usage":{"prompt_tokens":1000}}`}, [2]int{0, 0}, 0, 0, 500, 300, 645, ""},
+			{"responses zero creation only", types.RelayFormatOpenAIResponses, []string{`{"response":{"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}}`}, [2]int{0, 99}, 0, 0, 0, 300, 1095, ""},
+			{"claude zero read only", types.RelayFormatClaude, []string{`{"usage":{"input_tokens":1000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}`}, [2]int{99, 0}, 0, 0, 500, 0, 570, ""},
+			{"gemini zero neither draw", types.RelayFormatGemini, []string{`{"usageMetadata":{"promptTokenCount":1000,"cachedContentTokenCount":0}}`}, [2]int{99, 99}, 0, 0, 0, 0, 1020, "not_triggered"},
+			{"real read", types.RelayFormatOpenAI, []string{`{"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":400}}}`}, [2]int{0, 0}, 400, 0, 400, 0, 660, "upstream_cache_present"},
+			{"real one hour creation", types.RelayFormatClaude, []string{`{"usage":{"input_tokens":600,"cache_creation_input_tokens":400,"cache_creation":{"ephemeral_1h_input_tokens":400}}}`}, [2]int{0, 0}, 0, 400, 0, 400, 1420, "upstream_cache_present"},
+			{"late real read", types.RelayFormatGemini, []string{
+				`{"usageMetadata":{"promptTokenCount":1000,"cachedContentTokenCount":0}}`,
+				`{"usageMetadata":{"cachedContentTokenCount":400}}`,
+				`{"usageMetadata":{"cachedContentTokenCount":0}}`,
+			}, [2]int{0, 0}, 400, 0, 400, 0, 660, "upstream_cache_present"},
+			{"raw cache lost in conversion", types.RelayFormatOpenAIResponses, []string{`{"response":{"usage":{"input_tokens":1000,"input_tokens_details":{"cache_write_tokens":400}}}}`}, [2]int{0, 0}, 0, 0, 0, 0, 1020, "upstream_cache_present"},
+			{"raw cache lifetime detail only", types.RelayFormatOpenAIResponses, []string{`{"usage":{"input_tokens":1000,"input_tokens_details":{"cache_write_tokens_details":{"ttl_12h_tokens":400}}}}`}, [2]int{0, 0}, 0, 0, 0, 0, 1020, "upstream_cache_present"},
+			{"derived cache", types.RelayFormatOpenAI, []string{`{"usage":{"prompt_tokens":1000}}`}, [2]int{0, 0}, 400, 0, 400, 0, 660, "existing_cache_usage"},
+		} {
+			t.Run(fmt.Sprintf("%s/tiered=%t", tc.name, tiered), func(t *testing.T) {
+				user := model.User{Username: fmt.Sprintf("cache_fallback_%d_%t", index, tiered), Quota: 10000, Status: common.UserStatusEnabled}
+				require.NoError(t, db.Create(&user).Error)
+				token := model.Token{UserId: user.Id, Key: fmt.Sprintf("cache-fallback-%d-%t", index, tiered), Name: "cache-fallback", RemainQuota: 10000, Status: common.TokenStatusEnabled}
+				require.NoError(t, db.Create(&token).Error)
+				channel := model.Channel{Name: "cache-fallback", Key: "unused", Status: common.ChannelStatusEnabled}
+				require.NoError(t, db.Create(&channel).Error)
+				t.Cleanup(func() {
+					require.NoError(t, logDB.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+					require.NoError(t, db.Unscoped().Delete(&token).Error)
+					require.NoError(t, db.Unscoped().Delete(&user).Error)
+					require.NoError(t, db.Unscoped().Delete(&channel).Error)
+				})
+				info := inputPolicyBillingInfo()
+				info.ContextTruncation = nil
+				info.UserId, info.TokenId, info.TokenKey = user.Id, token.Id, token.Key
+				info.ChannelId = channel.Id
+				info.UsingGroup = "default"
+				info.UserSetting = dto.UserSetting{BillingPreference: "wallet_only"}
+				info.IsStream = true
+				info.StreamStatus = relaycommon.NewStreamStatus()
+				info.StreamStatus.MarkClientPayloadCommitted()
+				info.CacheUsageSimulation = &relaycommon.CacheUsageState{Policy: dto.CacheUsageSimulationPolicy{}, Presence: "unknown", Samples: tc.samples}
+				for _, frame := range tc.frames {
+					info.ObserveCacheUsage(tc.format, []byte(frame))
+				}
+				usage := &dto.Usage{PromptTokens: 1000, CompletionTokens: 10, UsageSemantic: "openai", PromptTokensDetails: dto.InputTokenDetails{CachedTokens: tc.read, CachedCreationTokens: tc.write}}
+				if tc.format == types.RelayFormatClaude {
+					usage.UsageSemantic = "anthropic"
+					usage.PromptTokens -= tc.read + tc.write
+					usage.ClaudeCacheCreation1hTokens = tc.write
+				}
+				original := *usage
+				if tiered {
+					info.TieredBillingSnapshot = makeSnapshot(`tier("base", p * 2 + c * 4 + cc * 2.5 + cc1h * 4 + cr * 0.2)`, 1, 1000, 10)
+				}
+				ctx := newEntitlementBillingContext()
+				reserve, err := EstimateCacheSimulationReserve(ctx, info, 1000, 10)
+				require.NoError(t, err)
+				reserve = max(reserve, tc.wantQuota)
+				session, apiErr := NewBillingSession(ctx, info, reserve)
+				require.Nil(t, apiErr)
+				info.Billing = session
+				_, err = FinalizeTextBilling(ctx, info, usage, nil)
+				require.NoError(t, err)
+				_, err = FinalizeTextBilling(ctx, info, usage, nil)
+				require.NoError(t, err)
+				require.NoError(t, db.First(&user, user.Id).Error)
+				require.NoError(t, db.First(&token, token.Id).Error)
+				assert.Equal(t, 10000-tc.wantQuota, user.Quota)
+				assert.Equal(t, 10000-tc.wantQuota, token.RemainQuota)
+				assert.Equal(t, tc.wantQuota, user.UsedQuota)
+				assert.Equal(t, 1, user.RequestCount)
+				var logs []model.Log
+				require.NoError(t, logDB.Where("user_id = ?", user.Id).Find(&logs).Error)
+				require.Len(t, logs, 1)
+				assert.Equal(t, tc.wantQuota, logs[0].Quota)
+				var other map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
+				assert.EqualValues(t, tc.wantRead, other["cache_tokens"])
+				if tc.wantCC > 0 || tc.reason == "" {
+					assert.EqualValues(t, tc.wantCC, other["cache_creation_tokens"])
+				} else {
+					assert.NotContains(t, other, "cache_creation_tokens")
+				}
+				assert.Equal(t, tc.reason, info.CacheUsageSimulation.Reason)
+				if tc.reason == "" {
+					assert.Equal(t, true, other["cache_usage_simulated"])
+					assert.EqualValues(t, 1000, other["input_tokens_total"])
+				} else {
+					assert.NotContains(t, other, "cache_usage_simulated")
+				}
+				assert.Equal(t, original, *usage, "billing must not mutate raw upstream usage")
+			})
+		}
 	}
 }
 

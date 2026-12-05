@@ -66,14 +66,22 @@ func TestTrimProtectedAndInvalidHistories(t *testing.T) {
 
 // TestShapeAndOverrides excludes unsupported media and operation-style content mutations.
 func TestShapeAndOverrides(t *testing.T) {
-	for _, tc := range []struct{ body, reason string }{
-		{`{"input":"hello","previous_response_id":"r"}`, "provider_state_reference"},
-		{`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"url"}]}],"previous_response_id":"r"}`, "multimodal"},
-		{`{"input":[{"type":"reasoning","encrypted_content":"opaque"}]}`, "opaque_history"},
-		{`{"messages":[{"role":"assistant","function_call":{"name":"old"}}]}`, "legacy_tool_history"},
+	for _, tc := range []struct{ body, cacheReason, trimReason string }{
+		{`{"input":"hello","previous_response_id":"r"}`, "provider_state_reference", "provider_state_reference"},
+		{`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"url"}]}],"previous_response_id":"r"}`, "multimodal", "provider_state_reference"},
+		{`{"input":[{"type":"reasoning","encrypted_content":"opaque"}]}`, "", "opaque_history"},
+		{`{"input":[{"type":"compaction","encrypted_content":"opaque"}]}`, "", "opaque_history"},
+		{`{"input":[{"type":"custom_tool_call","call_id":"call","input":"text"},{"type":"custom_tool_call_output","call_id":"call","output":"text"}]}`, "", "opaque_history"},
+		{`{"messages":[{"role":"assistant","function_call":{"name":"old"}},{"role":"function","content":"text"}]}`, "", "legacy_tool_history"},
+		{`{"input":[{"type":"reasoning","encrypted_content":"opaque"},{"role":"user","content":[{"type":"input_image","image_url":"url"}]}]}`, "multimodal", "opaque_history"},
+		{`{"input":[{"type":"custom_tool_call_output","output":[{"type":"input_image","image_url":"url"}]}]}`, "multimodal", "opaque_history"},
+		{`{"input":[{"type":"function_call_output","content":[{"type":"input_image","image_url":"url"}],"output":"text"}]}`, "multimodal", ""},
+		{`{"messages":[{"role":"user","content":[{"type":"future_media"}]}]}`, "opaque_history", "opaque_history"},
 	} {
 		_, reason := Shape([]byte(tc.body))
-		assert.Equal(t, tc.reason, reason)
+		assert.Equal(t, tc.cacheReason, reason)
+		_, reason = TruncationShape([]byte(tc.body))
+		assert.Equal(t, tc.trimReason, reason)
 	}
 	for _, path := range []string{"messages.0.content", "/input/0", "contents[0]", "tools"} {
 		assert.True(t, Conflicts(map[string]interface{}{"operations": []interface{}{map[string]interface{}{"path": path}}}))

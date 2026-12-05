@@ -162,6 +162,7 @@
     "Account Info": "Informations du compte",
     "Account used when authenticating with the SMTP server": "Compte utilisé lors de l'authentification auprès du serveur SMTP",
     "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.": "Comptabilité uniquement. Les champs de cache réels, même nuls, sont prioritaires. Par défaut : création 20 %, lecture 60 %, tirages indépendants.",
+    "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.": "Ajuste uniquement la facturation. L’usage réel du cache amont est prioritaire. Si l’usage est absent ou nul, il est simulé. Par défaut : création 20 %, lecture 60 % ; tirages indépendants.",
     "acknowledge the related legal risks": "reconnais les risques juridiques associés",
     "Across all groups": "Tous groupes confondus",
     "Action": "Action",

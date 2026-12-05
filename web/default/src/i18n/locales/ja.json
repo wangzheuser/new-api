@@ -162,6 +162,7 @@
     "Account Info": "アカウント情報",
     "Account used when authenticating with the SMTP server": "SMTPサーバーで認証する際に使用されるアカウント",
     "Accounting only. Real upstream cache fields, including zero, always take priority. Defaults: creation 20%, read 60%; samples are independent.": "課金用量のみ調整します。0を含む上流のキャッシュ値が優先されます。既定の作成確率は20%、読み取り確率は60%で、抽選は独立しています。",
+    "Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.": "課金用の使用量のみ調整します。上流の実際のキャッシュ使用量を優先し、未報告またはすべて 0 の場合は設定に従ってシミュレートします。既定の確率は作成 20%、読み取り 60% で、それぞれ独立に抽選します。",
     "acknowledge the related legal risks": "関連する法的リスクを認識します",
     "Across all groups": "全グループを通じて",
     "Action": "アクション",
