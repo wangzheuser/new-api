@@ -51,7 +51,7 @@ func TestRewriteRealtimeSystemPromptPreservesSessionFields(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	oldPass := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
-	require.NoError(t, model_setting.SetSystemPrompt(`{"models":{"realtime-model":"global prompt"}}`))
+	require.NoError(t, model_setting.SetSystemPrompt(`{"models":{"realtime-*":"global prompt"}}`))
 	t.Cleanup(func() {
 		model_setting.GetGlobalSettings().PassThroughRequestEnabled = oldPass
 		require.NoError(t, model_setting.SetSystemPrompt(`{"models":{}}`))
@@ -67,6 +67,7 @@ func TestRewriteRealtimeSystemPromptPreservesSessionFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"type":"session.update","session":{"type":"realtime","instructions":"global prompt\nclient prompt","output_modalities":["text"],"max_output_tokens":128,"audio":{"output":{"voice":"marin"}}}}`, string(updated))
 	assert.Equal(t, "global_model_requested", c.GetString(string(constant.ContextKeySystemPromptSource)))
+	assert.Equal(t, "realtime-*", c.GetString(string(constant.ContextKeySystemPromptModel)))
 
 	again, err := rewriteRealtimeSystemPrompt(c, info, &event, updated)
 	require.NoError(t, err)

@@ -57,6 +57,22 @@ export function GlobalModelSystemPrompts({
       <p className='text-muted-foreground text-sm'>
         {t('Used when a channel has no model-specific system prompt.')}
       </p>
+      <p
+        id='global-model-system-prompt-pattern-help'
+        className='text-muted-foreground text-sm'
+      >
+        {t(
+          'Model IDs support * as a wildcard, for example claude-*. Matching is case-sensitive; * alone matches all models.'
+        )}
+      </p>
+      <p
+        id='global-model-system-prompt-priority-help'
+        className='text-muted-foreground text-sm'
+      >
+        {t(
+          'Exact model IDs take priority. Among wildcard matches, prefer more literal characters, then fewer *, then alphabetical order. Only one prompt is applied.'
+        )}
+      </p>
       {entries.map(([id, text]) => (
         <div key={id} className='space-y-2 rounded-md border p-3'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -98,9 +114,11 @@ export function GlobalModelSystemPrompts({
             <div className='space-y-2'>
               <Input
                 aria-label={t('Model name')}
+                aria-describedby='global-model-system-prompt-pattern-help global-model-system-prompt-priority-help'
                 maxLength={255}
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
+                placeholder={t('Model ID or pattern, e.g. claude-*')}
               />
               <Textarea
                 aria-label={t('System Prompt')}
@@ -140,10 +158,11 @@ export function GlobalModelSystemPrompts({
       <div className='space-y-2 rounded-md border p-3'>
         <Input
           aria-label={t('Model name')}
+          aria-describedby='global-model-system-prompt-pattern-help global-model-system-prompt-priority-help'
           maxLength={255}
           value={model}
           onChange={(e) => setModel(e.target.value)}
-          placeholder={t('Model name')}
+          placeholder={t('Model ID or pattern, e.g. claude-*')}
         />
         <Textarea
           aria-label={t('System Prompt')}

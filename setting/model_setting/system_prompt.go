@@ -1,9 +1,13 @@
 package model_setting
 
 import (
+	"cmp"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -11,7 +15,18 @@ import (
 
 const SystemPromptOption = "system_prompt.policy"
 
-var systemPromptPolicy atomic.Pointer[dto.ModelSystemPromptPolicy]
+type systemPromptWildcard struct {
+	model   string
+	prompt  string
+	pattern *regexp.Regexp
+}
+
+type systemPromptSnapshot struct {
+	models    map[string]string
+	wildcards []systemPromptWildcard
+}
+
+var systemPromptPolicy atomic.Pointer[systemPromptSnapshot]
 
 // ParseSystemPrompt validates a complete global model prompt policy.
 func ParseSystemPrompt(value string) (*dto.ModelSystemPromptPolicy, error) {
@@ -38,11 +53,49 @@ func ParseSystemPrompt(value string) (*dto.ModelSystemPromptPolicy, error) {
 func SetSystemPrompt(value string) error {
 	p, err := ParseSystemPrompt(value)
 	if err != nil {
-		systemPromptPolicy.Store(&dto.ModelSystemPromptPolicy{Models: map[string]string{}})
+		systemPromptPolicy.Store(&systemPromptSnapshot{})
 		return err
 	}
-	systemPromptPolicy.Store(p)
+	snapshot := &systemPromptSnapshot{models: make(map[string]string, len(p.Models))}
+	for model, prompt := range p.Models {
+		if !strings.Contains(model, "*") {
+			snapshot.models[model] = prompt
+			continue
+		}
+		// Only '*' is syntax; the entire model ID must match, including any '/' characters.
+		pattern := regexp.MustCompile(`(?s)\A` + strings.ReplaceAll(regexp.QuoteMeta(model), `\*`, `.*`) + `\z`)
+		snapshot.wildcards = append(snapshot.wildcards, systemPromptWildcard{model: model, prompt: prompt, pattern: pattern})
+	}
+	slices.SortFunc(snapshot.wildcards, func(left, right systemPromptWildcard) int {
+		leftStars := strings.Count(left.model, "*")
+		rightStars := strings.Count(right.model, "*")
+		leftLiterals := utf8.RuneCountInString(left.model) - leftStars
+		rightLiterals := utf8.RuneCountInString(right.model) - rightStars
+		if order := cmp.Compare(rightLiterals, leftLiterals); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(leftStars, rightStars); order != 0 {
+			return order
+		}
+		return strings.Compare(left.model, right.model)
+	})
+	systemPromptPolicy.Store(snapshot)
 	return nil
+}
+
+func (p *systemPromptSnapshot) match(model string) (string, string) {
+	if model == "" {
+		return "", ""
+	}
+	if prompt, ok := p.models[model]; ok {
+		return prompt, model
+	}
+	for _, rule := range p.wildcards {
+		if rule.pattern.MatchString(model) {
+			return rule.prompt, rule.model
+		}
+	}
+	return "", ""
 }
 
 // ResolveSystemPrompt applies channel-specific model prompts before global defaults.
@@ -56,12 +109,12 @@ func ResolveSystemPrompt(channel dto.ChannelSettings, requestedModel, attemptMod
 		}
 	}
 	if global := systemPromptPolicy.Load(); global != nil {
-		if prompt, ok := global.Models[requestedModel]; ok && strings.TrimSpace(prompt) != "" {
-			return prompt, true, "global_model_requested", requestedModel
+		if prompt, matchedModel := global.match(requestedModel); matchedModel != "" {
+			return prompt, true, "global_model_requested", matchedModel
 		}
 		if fallbackActive && attemptModel != "" && attemptModel != requestedModel {
-			if prompt, ok := global.Models[attemptModel]; ok && strings.TrimSpace(prompt) != "" {
-				return prompt, true, "global_model_attempt", attemptModel
+			if prompt, matchedModel := global.match(attemptModel); matchedModel != "" {
+				return prompt, true, "global_model_attempt", matchedModel
 			}
 		}
 	}
