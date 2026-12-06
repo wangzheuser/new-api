@@ -122,6 +122,15 @@ func loadKeyCooldownRecords(channel *model.Channel, key string) ([]keyCooldownRe
 	return records, nil
 }
 
+// ChannelKeyReadyForReconnect excludes cooling keys and keys awaiting a recovery probe.
+func ChannelKeyReadyForReconnect(channel *model.Channel, key string) bool {
+	if !common.AutomaticDisableChannelEnabled || !channel.GetAutoBan() {
+		return true
+	}
+	records, err := loadKeyCooldownRecords(channel, key)
+	return err == nil && len(records) == 0
+}
+
 // SelectChannelKeyForRequest selects a ready key or leases one half-open recovery attempt.
 func SelectChannelKeyForRequest(c *gin.Context, channel *model.Channel, upstreamModel string, excluded map[string]struct{}) (string, int, *types.NewAPIError) {
 	FinishChannelKeyProbe(c, false)

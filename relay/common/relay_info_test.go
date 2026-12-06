@@ -133,9 +133,10 @@ func TestRelayInfoResetAttemptStateCreatesFreshStreamTerminalForRetry(t *testing
 	previous.SetRetryCommitPolicy(StreamRetryCommitPolicyPayload)
 	previous.SetEndReason(StreamEndReasonUnexpectedEOF, errors.New("upstream closed"))
 	info := &RelayInfo{
-		IsStream:     true,
-		RetryIndex:   1,
-		StreamStatus: previous,
+		IsStream:               true,
+		RetryIndex:             1,
+		StreamStatus:           previous,
+		UpstreamRequestNotSent: true,
 	}
 
 	info.resetAttemptState(ctx)
@@ -144,6 +145,7 @@ func TestRelayInfoResetAttemptStateCreatesFreshStreamTerminalForRetry(t *testing
 	assert.True(t, info.StreamStatus.AppHTTPIsCommitted())
 	assert.Equal(t, StreamEndReasonNone, info.StreamStatus.EndReason)
 	assert.False(t, info.StreamStatus.ClientPayloadIsCommitted())
+	assert.False(t, info.UpstreamRequestNotSent)
 	assert.Equal(t, StreamRetryCommitPolicyHTTP, info.StreamStatus.RetryCommitPolicy())
 	info.StreamStatus.SetEndReason(StreamEndReasonDone, nil)
 	reason, endErr := info.StreamStatus.End()

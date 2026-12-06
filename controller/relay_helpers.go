@@ -71,6 +71,9 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 		if status, ok := err.GetUpstreamStatusCode(); ok {
 			adminInfo["upstream_status_code"] = status
 		}
+		if relayInfo != nil && relayInfo.UpstreamRequestNotSent {
+			adminInfo["upstream_request_not_sent"] = true
+		}
 		if relayInfo != nil && relayInfo.IsStream && relayInfo.StreamStatus != nil {
 			stream := relayInfo.StreamStatus
 			switch {

@@ -662,6 +662,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		// No business request was sent when connection establishment never completed.
 		options := []types.NewAPIErrorOptions{types.ErrOptionWithHideErrMsg("upstream error: do request failed")}
 		if connectionRequested.Load() && !connectionObtained.Load() {
+			info.UpstreamRequestNotSent = true
 			info.EnablePayloadRetry()
 			if reason, _ := info.StreamStatus.End(); reason == common.StreamEndReasonTimeout {
 				info.TimeoutReplaySafe = common2.GetPointer(true)

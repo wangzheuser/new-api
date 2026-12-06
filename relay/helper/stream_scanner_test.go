@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -58,20 +59,41 @@ func buildSSEBody(n int) string {
 func TestScanTextStreamInterceptsOnlyStandaloneFirstRejection(t *testing.T) {
 	const limited = `{"type":"error","code":"rate_limit_exceeded","message":"busy"}`
 	const started = `{"type":"response.created"}`
+	const serverError = `{"type":"error","error":{"type":"server_error","message":"busy"}}`
+	const text = `{"input":"hello"}`
 	for _, tc := range []struct {
 		name        string
 		events      []string
+		clientBody  string
+		wireBody    string
 		retryStatus int
 	}{
-		{"responses rejection", []string{limited}, 429},
-		{"gemini rejection", []string{`{"error":{"code":503,"status":"UNAVAILABLE","message":"busy"}}`}, 503},
-		{"error after output", []string{started, limited}, 0},
-		{"failure with partial result", []string{`{"type":"error","code":"rate_limit_exceeded","response":{"output":[1]}}`}, 0},
-		{"unknown error", []string{`{"type":"error","code":"invalid_request"}`}, 0},
+		{name: "responses rejection", events: []string{limited}, retryStatus: 429},
+		{name: "gemini rejection", events: []string{`{"error":{"code":503,"status":"UNAVAILABLE","message":"busy"}}`}, retryStatus: 503},
+		{name: "error after output", events: []string{started, limited}},
+		{name: "failure with partial result", events: []string{`{"type":"error","code":"rate_limit_exceeded","response":{"output":[1]}}`}},
+		{name: "unknown error", events: []string{`{"type":"error","code":"invalid_request"}`}},
+		{name: "transient server error", events: []string{serverError}, clientBody: text, wireBody: text, retryStatus: 502},
+		{name: "wire added hosted tool", events: []string{serverError}, clientBody: text, wireBody: `{"input":"hello","tools":[{"type":"web_search_preview"}]}`},
+		{name: "client had upstream state", events: []string{serverError}, clientBody: `{"input":"hello","previous_response_id":"resp_1"}`, wireBody: text},
+		{name: "wire replay safety unknown", events: []string{serverError}, clientBody: text},
+		{name: "server error with response data", events: []string{`{"type":"error","error":{"type":"server_error","data":{"output":[1]}}}`}, clientBody: text, wireBody: text},
+		{name: "failed terminal", events: []string{`{"type":"response.failed","response":{"status":"failed","error":{"type":"server_error"}}}`}, clientBody: text, wireBody: text},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, resp, info := setupStreamTest(t, strings.NewReader("data: "+strings.Join(tc.events, "\n\ndata: ")+"\n\n"))
 			resp.StatusCode = http.StatusOK
+			if tc.clientBody != "" {
+				storage, err := common.CreateBodyStorage([]byte(tc.clientBody))
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, storage.Close()) })
+				c.Set(common.KeyBodyStorage, storage)
+			}
+			if tc.wireBody != "" {
+				var err error
+				resp.Request, err = http.NewRequestWithContext(c.Request.Context(), http.MethodPost, "http://upstream.invalid/v1/responses", strings.NewReader(tc.wireBody))
+				require.NoError(t, err)
+			}
 			var forwarded []string
 			rejection := ScanTextStream(c, resp, info, StreamScannerOptions{}, func(event string, _ *StreamResult) {
 				forwarded = append(forwarded, event)

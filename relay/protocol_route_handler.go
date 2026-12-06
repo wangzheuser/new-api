@@ -906,6 +906,7 @@ func writeConvertedStreamResult(c *gin.Context, info *relaycommon.RelayInfo, cli
 		return nil
 	}
 	observation := helper.ObserveStreamDataPayload(string(payload), clientFormat)
+	info.ProtocolEventWritten = true
 	if observation.Meaningful {
 		info.StreamStatus.MarkClientPayloadCommitted()
 	}

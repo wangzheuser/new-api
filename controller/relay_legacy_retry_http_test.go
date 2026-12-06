@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -53,13 +54,18 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			bodyTimeout   bool
 			cache         bool
 			responses     bool
+			normalized    bool
+			providerState bool
 			stop          string
 			searchOptions bool
 			injectSearch  bool
 			sseError      string
+			ssePrefix     string
 		}{
 			{name: "Responses HTTP 429", responses: true, status: 429, message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "Responses first SSE rejection", responses: true, sseError: "overloaded_error", message: "busy", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses normalized first server error", responses: true, normalized: true, sseError: "server_error", message: "busy", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses normalized error after metadata", responses: true, normalized: true, sseError: "server_error", ssePrefix: `{"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}`, backup: true, wantKeys: []string{"KEY_A"}},
 			{name: "Responses SSE key quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "Responses last attempt SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "budget", wantKeys: []string{"KEY_A"}},
 			{name: "Responses provider cache SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "provider_state", backup: true, wantKeys: []string{"KEY_A"}},
@@ -90,6 +96,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "first payload excluded", headerTimeout: true, stop: "status", wantKeys: []string{"KEY_A"}},
 			{name: "client cancels before headers", stop: "client", wantKeys: []string{"KEY_A"}},
 			{name: "dial recovery", dialFailure: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "provider state dial recovery", responses: true, dialFailure: true, providerState: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "KEY_A"}},
+			{name: "provider state dial exhausted", responses: true, dialFailure: true, providerState: true, backup: true, wantKeys: []string{"KEY_A", "KEY_A", "KEY_A"}},
+			{name: "provider state dial key removed", responses: true, dialFailure: true, providerState: true, stop: "key_removed", backup: true, wantKeys: []string{"KEY_A"}},
 			{name: "dial budget exhausted", dialFailure: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A", "BACKUP_B"}},
 			{name: "dial no budget", dialFailure: true, stop: "budget", wantKeys: []string{"KEY_A"}},
 			{name: "dial status excluded", dialFailure: true, stop: "status", wantKeys: []string{"KEY_A"}},
@@ -113,8 +122,18 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				oldRedis, oldRedisEnabled := common.RDB, common.RedisEnabled
 				oldRetry, oldAuto, oldMemory := common.RetryTimes, common.AutomaticDisableChannelEnabled, common.MemoryCacheEnabled
 				oldRatio := ratio_setting.ModelRatio2JSONString()
-				db := setupModelListControllerTestDB(t)
-				require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Token{}))
+				dialect := os.Getenv("ATTEMPT_LOG_DB")
+				if dialect == "" {
+					dialect = "sqlite"
+				}
+				db := modelManagementDB(t, dialect, os.Getenv("TEST_"+strings.ToUpper(dialect)+"_DSN"))
+				require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Token{}, &model.UserSubscription{}, &model.UserGroupGrant{}))
+				verifyReserve := scenario.providerState || scenario.normalized
+				if verifyReserve {
+					oldCount := constant.CountToken
+					constant.CountToken = true
+					t.Cleanup(func() { constant.CountToken = oldCount })
+				}
 				const initialQuota = 100000
 				require.NoError(t, db.Create(&model.User{Id: 1, Username: "fixture", Role: common.RoleRootUser, Quota: initialQuota, Status: common.UserStatusEnabled, Group: "default"}).Error)
 				require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "fixture-token", RemainQuota: initialQuota}).Error)
@@ -153,6 +172,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				defer cancel()
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					key := r.Header.Get("X-Api-Key")
+					if scenario.normalized {
+						key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					}
 					if scenario.searchOptions || scenario.injectSearch {
 						body, err := io.ReadAll(r.Body)
 						assert.NoError(t, err)
@@ -180,7 +202,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 						return
 					}
 					failed := scenario.status != 0 || scenario.sseError != ""
-					if scenario.recover {
+					if scenario.recover && !scenario.dialFailure {
 						failed = key == "KEY_A"
 						if scenario.backup {
 							failed = key != "BACKUP_A"
@@ -189,6 +211,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					if failed && scenario.sseError != "" {
 						w.Header().Set("Content-Type", "text/event-stream")
 						w.Header().Set("Retry-After", "600")
+						if scenario.ssePrefix != "" {
+							_, _ = fmt.Fprintf(w, "data: %s\n\n", scenario.ssePrefix)
+						}
 						_, _ = fmt.Fprintf(w, "data: {\"type\":\"error\",\"error\":{\"type\":%q,\"message\":%q}}\n\n", scenario.sseError, scenario.message)
 						return
 					}
@@ -199,6 +224,10 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 						return
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
+					if scenario.normalized {
+						_, _ = io.WriteString(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture-ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\",\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}\n\n")
+						return
+					}
 					_, _ = io.WriteString(w, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"MODEL_X\",\"content\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\n")
 					if scenario.name == "protocol event" {
 						_, _ = io.WriteString(w, "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"stream failed\"}}\n\n")
@@ -222,20 +251,42 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				t.Cleanup(transport.CloseIdleConnections)
 				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 					if strings.HasPrefix(address, "unreachable.invalid:") {
+						mu.Lock()
+						recovered := scenario.providerState && scenario.recover && len(attempts) > 1
+						mu.Unlock()
+						if recovered {
+							return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+						}
 						return nil, &net.OpError{Op: "dial", Net: network, Err: context.DeadlineExceeded}
 					}
 					return (&net.Dialer{}).DialContext(ctx, network, address)
 				}
 				transport.Proxy = nil
 				clientTransport.Transport = legacyRetryTransportFunc(func(r *http.Request) (*http.Response, error) {
+					key := r.Header.Get("X-Api-Key")
+					if scenario.normalized {
+						key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					}
 					mu.Lock()
-					attempts = append(attempts, r.Header.Get("X-Api-Key"))
+					attempts = append(attempts, key)
+					first := len(attempts) == 1
 					mu.Unlock()
+					if first && verifyReserve {
+						var user model.User
+						var token model.Token
+						assert.NoError(t, db.First(&user, 1).Error)
+						assert.NoError(t, db.First(&token, 1).Error)
+						assert.Less(t, user.Quota, initialQuota)
+						assert.Equal(t, user.Quota, token.RemainQuota)
+					}
 					if scenario.stop == "client" {
 						cancel()
 						return nil, r.Context().Err()
 					}
 					resp, err := transport.RoundTrip(r)
+					if err != nil && scenario.stop == "key_removed" {
+						assert.NoError(t, db.Model(&model.Channel{}).Where("name = ?", "legacy-fixture").Update("key", "KEY_B\nKEY_C\nKEY_D").Error)
+					}
 					if err == nil && scenario.bodyTimeout && r.Header.Get("X-Api-Key") == "KEY_A" {
 						_ = resp.Body.Close()
 						timeout := fmt.Errorf("upstream response: %w", context.DeadlineExceeded)
@@ -257,6 +308,10 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					AutoBan: common.GetPointer(1), BaseURL: &primaryURL, Priority: common.GetPointer(int64(3)), Group: "default", Models: "MODEL_X",
 					ChannelInfo:   model.ChannelInfo{IsMultiKey: true, MultiKeySize: 4, MultiKeyMode: constant.MultiKeyModePolling},
 					OtherSettings: `{"multi_key_auto_disable_override":{"temporary_status_codes":"429,500-503","persistent_status_codes":"401","temporary_disable_minutes":1}}`,
+				}
+				if scenario.normalized {
+					channel.Type = constant.ChannelTypeOpenAI
+					channel.Setting = common.GetPointer(`{"protocol_policy":{"native":{"openai-response":{"mode":"normalized","stream":true,"non_stream":true}}}}`)
 				}
 				if scenario.injectSearch {
 					channel.ParamOverride = common.GetPointer(`{"tools":[{"type":"web_search_20250305","name":"web_search"}]}`)
@@ -340,7 +395,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				if scenario.bodyTimeout {
 					clientBody = `{"model":"MODEL_X","input":"hello","stream":false}`
 				}
-				if scenario.stop == "provider_state" {
+				if scenario.stop == "provider_state" || scenario.providerState {
 					clientBody = `{"model":"MODEL_X","input":"hello","stream":true,"cachedContent":"cachedContents/1"}`
 				}
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(clientBody))
@@ -372,6 +427,15 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					require.NotEmpty(t, events)
 					assert.Equal(t, "client_response_committed", events[len(events)-1].Decision.Reason)
 				}
+				if scenario.ssePrefix != "" {
+					assert.Equal(t, 1, strings.Count(body, "event: response.created"))
+					events := service.RequestPolicy(requestContext).Events()
+					require.NotEmpty(t, events)
+					assert.Equal(t, "client_response_committed", events[len(events)-1].Decision.Reason)
+					var failure model.Log
+					require.NoError(t, db.Where(&model.Log{Type: model.LogTypeError, IsIntermediate: true}).First(&failure).Error)
+					assert.Contains(t, failure.Other, `"stream_retry_state":"event_written"`)
+				}
 				if scenario.dialFailure {
 					events := service.RequestPolicy(requestContext).Events()
 					require.GreaterOrEqual(t, len(events), 3)
@@ -380,7 +444,16 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					assert.Equal(t, 500, events[1].Status)
 					reasons := map[string]string{"budget": "attempt_budget_exhausted", "status": "status_not_retryable", "pin": "pinned_channel", "session": "strict_session"}
 					reason := "retry_status_matched"
-					if scenario.stop != "" {
+					if scenario.providerState {
+						reason = "upstream_connect_retry"
+						if !scenario.recover {
+							lastReason := "attempt_budget_exhausted"
+							if scenario.stop == "key_removed" {
+								lastReason = "original_upstream_unavailable"
+							}
+							assert.Equal(t, lastReason, events[len(events)-1].Decision.Reason)
+						}
+					} else if scenario.stop != "" {
 						reason = reasons[scenario.stop]
 					}
 					assert.Equal(t, reason, events[2].Decision.Reason)
@@ -413,11 +486,15 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 							Admin struct {
 								HTTPStatus int    `json:"upstream_status_code"`
 								Stream     string `json:"stream_retry_state"`
+								NotSent    bool   `json:"upstream_request_not_sent"`
 							} `json:"admin_info"`
 						}
 						require.NoError(t, common.UnmarshalJsonStr(failure.Other, &details))
 						if scenario.status != 0 {
 							assert.Equal(t, scenario.status, details.Admin.HTTPStatus)
+							assert.Equal(t, "headers_only", details.Admin.Stream)
+						} else if scenario.dialFailure {
+							assert.True(t, details.Admin.NotSent)
 							assert.Equal(t, "headers_only", details.Admin.Stream)
 						} else {
 							assert.Equal(t, http.StatusOK, details.Admin.HTTPStatus)
@@ -558,6 +635,7 @@ func TestStreamConnectionFailureBoundary(t *testing.T) {
 			require.NoError(t, err)
 			_, err = channel.DoRequest(ctx, req, info)
 			require.Error(t, err)
+			assert.Equal(t, phase != "connected" && phase != "reconnecting" && phase != "no trace", info.UpstreamRequestNotSent)
 			apiErr := types.NewError(err, types.ErrorCodeDoRequestFailed)
 			assert.Equal(t, "upstream error: do request failed", apiErr.Error())
 			decision := decideHTTPRelayRetry(ctx, info, apiErr, 2)

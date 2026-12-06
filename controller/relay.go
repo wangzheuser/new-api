@@ -275,13 +275,26 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 	}
 
 	var protocolRetryChannel *model.Channel
+	var reconnectChannel *model.Channel
 	protocolRetryKeyIndex := 0
 	protocolReplayChecked, protocolReplayable := false, false
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel := testChannel
 		var channelErr *types.NewAPIError
-		if protocolRetryChannel != nil {
+		reconnecting := reconnectChannel != nil
+		if reconnecting {
+			channel = reconnectChannel
+			reconnectChannel = nil
+			if !originalUpstreamAvailable(c, channel) {
+				service.RequestPolicy(c).AddEvent(service.PolicyEvent{
+					ChannelID: channel.Id,
+					Decision:  service.PolicyDecision{Action: "stop", Reason: "original_upstream_unavailable", Source: "routing"},
+				})
+				break
+			}
+			service.RequestPolicy(c).BeginAttempt(channel, relayInfo.UsingGroup)
+		} else if protocolRetryChannel != nil {
 			channel = protocolRetryChannel
 			protocolRetryChannel = nil
 			if channel.ChannelInfo.IsMultiKey {
@@ -307,7 +320,7 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			protocolReplayable = service.ProtocolRequestReplayable(relayInfo.Request)
 			protocolReplayChecked = true
 		}
-		if testChannel == nil && protocolReplayable && !model_setting.GetGlobalSettings().PassThroughRequestEnabled {
+		if !reconnecting && testChannel == nil && protocolReplayable && !model_setting.GetGlobalSettings().PassThroughRequestEnabled {
 			plan, key, planErr := service.PlanObservedProtocolRoute(c, channel, retryParam.ModelName, common.GetContextKeyString(c, constant.ContextKeyChannelKey), relayInfo.IsStream)
 			observationKey = key
 			if planErr != nil || key != "" && plan == nil {
@@ -414,7 +427,12 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			timedOut := safe != nil || firstPayloadExpired || endReason == relaycommon.StreamEndReasonTimeout || service.IsUpstreamTimeoutStatus(upstreamStatus)
 			if !portableRequest {
 				allowFallback = false
-				decision = service.PolicyDecision{Action: "stop", Reason: "provider_bound_state", Source: "routing"}
+				if relayInfo.UpstreamRequestNotSent && decision.Action == "retry" {
+					reconnectChannel = channel
+					decision = service.PolicyDecision{Action: "retry", Reason: "upstream_connect_retry", Source: "routing"}
+				} else {
+					decision = service.PolicyDecision{Action: "stop", Reason: "provider_bound_state", Source: "routing"}
+				}
 			} else if timedOut && (safe == nil || !*safe) {
 				allowFallback = false
 				decision = service.PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
@@ -424,7 +442,7 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			relayInfo.ChannelRoutePlan != nil &&
 			relayInfo.ChannelRoutePlan.RouteMode != hosttypes.ChannelRouteModeLegacy
 		if firstPayloadExpired {
-			if decision.Action == "retry" {
+			if decision.Action == "retry" && reconnectChannel == nil {
 				if retryParam.ExcludedChannelIDs == nil {
 					retryParam.ExcludedChannelIDs = make(map[int]struct{})
 				}
@@ -687,6 +705,30 @@ func relayRetryGroup(info *relaycommon.RelayInfo) string {
 		return ""
 	}
 	return info.TokenGroup
+}
+
+// originalUpstreamAvailable rechecks eligibility without changing the selected route or credential.
+func originalUpstreamAvailable(c *gin.Context, channel *model.Channel) bool {
+	current, err := model.GetChannelById(channel.Id, true)
+	if err != nil || current.Status != common.ChannelStatusEnabled ||
+		current.Type != channel.Type || current.GetBaseURL() != common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl) ||
+		current.ChannelInfo.IsMultiKey != channel.ChannelInfo.IsMultiKey ||
+		service.IsChannelRoutingBlocked(current, common.GetContextKeyString(c, constant.ContextKeyChannelHealthModel)) {
+		return false
+	}
+	key := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+	if !current.ChannelInfo.IsMultiKey {
+		return current.Key == key
+	}
+	index := common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex)
+	keys := current.GetKeys()
+	if index < 0 || index >= len(keys) || keys[index] != key {
+		return false
+	}
+	if status, set := current.ChannelInfo.MultiKeyStatusList[index]; set && status != common.ChannelStatusEnabled {
+		return false
+	}
+	return service.ChannelKeyReadyForReconnect(current, key)
 }
 
 func decideHTTPRelayRetry(c *gin.Context, relayInfo *relaycommon.RelayInfo, openaiErr *types.NewAPIError, retryTimes int) service.PolicyDecision {

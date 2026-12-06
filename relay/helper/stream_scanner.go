@@ -160,7 +160,7 @@ func ScanTextStream(c *gin.Context, resp *http.Response, info *relaycommon.Relay
 	StreamScannerHandlerWithOptions(c, resp, info, options, func(data string, sr *StreamResult) {
 		if first {
 			first = false
-			if err := initialStreamRejection(data, resp, info); err != nil {
+			if err := initialStreamRejection(c, data, resp, info); err != nil {
 				// The controller records health even when this is the last or a pinned attempt.
 				info.InitialStreamRejection = err
 				sr.StopWithTerminal("error", "failed", err)
@@ -172,7 +172,7 @@ func ScanTextStream(c *gin.Context, resp *http.Response, info *relaycommon.Relay
 	return info.InitialStreamRejection
 }
 
-func initialStreamRejection(data string, resp *http.Response, info *relaycommon.RelayInfo) *types.NewAPIError {
+func initialStreamRejection(c *gin.Context, data string, resp *http.Response, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if resp.StatusCode != http.StatusOK || info.ProtocolEventWritten ||
 		info.SendResponseCount != 0 || info.StreamStatus.ClientPayloadIsCommitted() || info.StreamStatus.ErrorFrameIsWritten() {
 		return nil
@@ -220,6 +220,22 @@ func initialStreamRejection(data string, resp *http.Response, info *relaycommon.
 		status = http.StatusTooManyRequests
 	case "overloaded_error", "server_overloaded", "UNAVAILABLE":
 		status = http.StatusServiceUnavailable
+	case "server_error":
+		// A generic server error can follow work even when the stream has no output yet.
+		if nested, ok := fields["error"].(map[string]any); ok {
+			for key := range nested {
+				switch key {
+				case "type", "status", "code", "message", "param":
+				default:
+					return nil
+				}
+			}
+		}
+		_, clientSafe := service.TextReplaySafety(c)
+		if !clientSafe || !service.UpstreamTextSafeAfterTimeout(resp.Request) {
+			return nil
+		}
+		status = http.StatusBadGateway
 	default:
 		return nil
 	}
