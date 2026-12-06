@@ -1,4 +1,5 @@
 merge verification
+BASELINE archive: baseline-relay_responses.go.txt is a historical source snapshot, not a standalone Go package. Its source bytes and SHA-256 are unchanged; DIFF_FILE retains the original path label.
 changed branch/field: dev <- main; preserved dev-specific routing, billing, Responses streaming, multi-key, protocol conversion, and controller behavior while repairing merge compatibility.
 MODIFIED_FILE: /Users/777java/777/projects/github/new-api/artifacts/merge-verification/MODIFIED_FILE
 DIFF_FILE: /Users/777java/777/projects/github/new-api/artifacts/merge-verification/DIFF_FILE
@@ -9,9 +10,9 @@ BASELINE command: git show codex/backup-dev-before-main-merge-20261011-415087a8c
 BASELINE result: aae87b62a0310f39fd2a13e64f756e2bd8c205c4c261b0b3509bdfda2c999be5; exit status 0.
 MODIFIED command: sha256sum artifacts/merge-verification/MODIFIED_FILE
 MODIFIED result: 5a114ee4178de63fb68af284d8a38f1f1ed9938bcd5c7d4e06856702f57eb471; exit status 0.
-DIFF command: git diff --no-index -- artifacts/merge-verification/baseline-relay_responses.go artifacts/merge-verification/MODIFIED_FILE
+DIFF command: git diff --no-index -- artifacts/merge-verification/baseline-relay_responses.go.txt artifacts/merge-verification/MODIFIED_FILE
 DIFF result: differences recorded in DIFF_FILE; exit status 1 (expected for changed copy).
-ROLLBACK command: ./artifacts/merge-verification/ROLLBACK.sh artifacts/merge-verification/baseline-relay_responses.go artifacts/merge-verification/rollback-test-target.go.txt
+ROLLBACK command: ./artifacts/merge-verification/ROLLBACK.sh artifacts/merge-verification/baseline-relay_responses.go.txt artifacts/merge-verification/rollback-test-target.go.txt
 ROLLBACK result: restored hash aae87b62a0310f39fd2a13e64f756e2bd8c205c4c261b0b3509bdfda2c999be5; exit status 0.
 RESTORED command: sha256sum artifacts/merge-verification/rollback-test-target.go.txt
 RESTORED result: aae87b62a0310f39fd2a13e64f756e2bd8c205c4c261b0b3509bdfda2c999be5; exit status 0.
