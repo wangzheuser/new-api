@@ -359,8 +359,8 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	require.NoError(t, model.DB.Model(token).Update("remain_quota", 3000).Error)
 
 	fixture := &responsesWSBillingTest{user: user, token: token, done: make(chan struct{}), upstreamDone: make(chan struct{}), httpDone: make(chan struct{}, 1)}
-	redisServer := miniredis.RunT(t)
-	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	redisClient := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	require.NoError(t, redisClient.Ping(context.Background()).Err())
 	common.RDB, common.RedisEnabled = redisClient, true
 	t.Cleanup(func() { require.NoError(t, redisClient.Close()) })
 	var upstreamClosed sync.Once
@@ -420,6 +420,116 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	fixture.client = client
 	t.Cleanup(func() { fixture.closeAndWait(t) })
 	return fixture
+}
+
+func TestResponsesWebSocketCachePrefixSettlement(t *testing.T) {
+	fixture := newResponsesWSBillingTest(t, `tier("base", p * 2 + c * 4 + cc * 2.5 + cr * 0.2)`, func(ws *websocket.Conn, _ *http.Request) {
+		for turn := 0; ; turn++ {
+			_, body, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			assert.Contains(t, string(body), "shared cache prefix")
+			terminalType, status := "response.completed", "completed"
+			if turn == 2 {
+				terminalType, status = "response.failed", "failed"
+			}
+			cacheRead := 0
+			if turn == 4 {
+				cacheRead = 400
+			}
+			for _, event := range []string{
+				fmt.Sprintf(`{"type":"response.created","response":{"id":"cache_%d","status":"in_progress"}}`, turn),
+				`{"type":"response.output_text.delta","delta":"hello"}`,
+				fmt.Sprintf(`{"type":"%s","response":{"id":"cache_%d","status":"%s","usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010,"input_tokens_details":{"cached_tokens":%d}}}}`, terminalType, turn, status, cacheRead),
+			} {
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(event))) {
+					return
+				}
+			}
+		}
+	})
+	if address := os.Getenv("TEST_RESPONSES_REDIS_ADDR"); address != "" {
+		client := redis.NewClient(&redis.Options{Addr: address})
+		require.NoError(t, client.Ping(context.Background()).Err())
+		previousClient := common.RDB
+		common.RDB = client
+		t.Cleanup(func() {
+			common.RDB = previousClient
+			require.NoError(t, client.Close())
+		})
+	}
+	require.NoError(t, model.DB.First(fixture.token, fixture.token.Id).Error)
+	fixture.token.RemainQuota = 20000
+	require.NoError(t, fixture.token.Update())
+	payload := `{"type":"response.create","model":"ws-billing","max_output_tokens":32,"input":"` + strings.Repeat("shared cache prefix ", 300) + `"}`
+	totalQuota := 0
+	for index, tc := range []struct {
+		createTrigger, readTrigger int
+		create, read, quota        int
+		terminal, reason           string
+		real                       bool
+	}{
+		{100, 0, 100, 0, 1045, "response.completed", "", false},
+		{0, 100, 0, 100, 930, "response.completed", "", false},
+		{100, 0, 0, 0, 1020, "response.failed", "partial_response", false},
+		{0, 100, 0, 100, 930, "response.completed", "", false},
+		{100, 0, 0, 400, 660, "response.completed", "upstream_cache_present", true},
+		{0, 100, 0, 100, 930, "response.completed", "", false},
+	} {
+		settings := fixture.channel.GetOtherSettings()
+		settings.CacheUsageSimulation = &dto.CacheUsageSimulationPolicy{
+			Mode: "custom", CreationTriggerPercent: common.GetPointer(tc.createTrigger), ReadTriggerPercent: common.GetPointer(tc.readTrigger),
+			CreationTokenPercent: common.GetPointer(10), ReadTokenPercent: common.GetPointer(90),
+		}
+		fixture.channel.SetOtherSettings(settings)
+		require.NoError(t, model.DB.Model(fixture.channel).Update("settings", fixture.channel.OtherSettings).Error)
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(payload)))
+		assert.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
+		assert.Equal(t, "response.output_text.delta", readResponsesWSTestEvent(t, fixture.client)["type"])
+		terminal := readResponsesWSTestEvent(t, fixture.client)
+		assert.Equal(t, tc.terminal, terminal["type"])
+		response := terminal["response"].(map[string]any)
+		rawUsage := response["usage"].(map[string]any)
+		assert.EqualValues(t, 1000, rawUsage["input_tokens"])
+		if details, ok := rawUsage["input_tokens_details"].(map[string]any); ok {
+			expected := 0
+			if tc.real {
+				expected = tc.read
+			}
+			assert.EqualValues(t, expected, details["cached_tokens"])
+		}
+		var logs []model.Log
+		require.NoError(t, model.LOG_DB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeConsume).Order("id").Find(&logs).Error)
+		require.Len(t, logs, index+1)
+		log := logs[index]
+		assert.Equal(t, tc.quota, log.Quota)
+		var other map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+		assert.EqualValues(t, tc.read, other["cache_tokens"])
+		if tc.create > 0 {
+			assert.EqualValues(t, tc.create, other["cache_creation_tokens"])
+		}
+		state := other["admin_info"].(map[string]any)["cache_usage_simulation"].(map[string]any)
+		assert.EqualValues(t, tc.create, state["creation"])
+		expectedStateRead := tc.read
+		if tc.real {
+			expectedStateRead = 0
+		}
+		assert.EqualValues(t, expectedStateRead, state["read"])
+		if tc.reason != "" {
+			assert.Equal(t, tc.reason, state["reason"])
+		} else {
+			assert.Equal(t, "stored", state["update"])
+		}
+		totalQuota += tc.quota
+		require.NoError(t, model.DB.First(fixture.user, fixture.user.Id).Error)
+		require.NoError(t, model.DB.First(fixture.token, fixture.token.Id).Error)
+		assert.Equal(t, 100000-totalQuota, fixture.user.Quota)
+		assert.Equal(t, 20000-totalQuota, fixture.token.RemainQuota)
+	}
+	fixture.closeAndWait(t)
+	assert.EqualValues(t, 1, fixture.connections.Load(), "cache state must persist across requests on one real WebSocket")
 }
 
 func TestResponsesInterruptedStreamHealth(t *testing.T) {

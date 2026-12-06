@@ -21,6 +21,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,7 +33,7 @@ import (
 // The configured DSNs must point at isolated test databases. Each dialect runs
 // the real reservation, settlement and log paths with the same billing cases.
 func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
-	for _, dialect := range []struct {
+	for index, dialect := range []struct {
 		name   common.DatabaseType
 		env    string
 		logEnv string
@@ -42,6 +43,15 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 		{common.DatabaseTypePostgreSQL, "TEST_FIXED_POSTGRES_DSN", "TEST_FIXED_POSTGRES_LOG_DSN"},
 	} {
 		t.Run(string(dialect.name), func(t *testing.T) {
+			if address := os.Getenv("TEST_CACHE_REDIS_ADDR"); address != "" {
+				client := redis.NewClient(&redis.Options{Addr: address, DB: index + 1})
+				oldRedis, oldClient := common.RedisEnabled, common.RDB
+				common.RedisEnabled, common.RDB = true, client
+				t.Cleanup(func() {
+					common.RedisEnabled, common.RDB = oldRedis, oldClient
+					require.NoError(t, client.Close())
+				})
+			}
 			var driver gorm.Dialector = sqlite.Open(":memory:")
 			if dialect.env != "" {
 				dsn := os.Getenv(dialect.env)
@@ -77,9 +87,19 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			}
 			oldDB, oldLogDB := model.DB, model.LOG_DB
 			oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
-			model.DB, model.LOG_DB = db, logDB
+			t.Setenv("LOG_SQL_DSN", "")
+			model.DB = db
 			common.SetDatabaseTypes(dialect.name, dialect.name)
-			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
+			// Initialize dialect column quoting through the same host startup path.
+			require.NoError(t, model.InitLogDB())
+			model.LOG_DB = logDB
+			t.Cleanup(func() {
+				model.DB = oldDB
+				common.SetDatabaseTypes(oldMainType, oldLogType)
+				require.NoError(t, model.InitLogDB())
+				model.LOG_DB = oldLogDB
+				common.SetLogDatabaseType(oldLogType)
+			})
 			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			versionQuery := "select version()"

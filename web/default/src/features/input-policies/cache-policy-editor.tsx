@@ -36,8 +36,8 @@ export function CachePolicyEditor({ value, onChange, channel = false }: Props) {
   const fields = [
     ['creation_trigger_percent', t('Cache creation trigger (%)')],
     ['read_trigger_percent', t('Cache read trigger (%)')],
-    ['creation_token_percent', t('Created cache share (%)')],
-    ['read_token_percent', t('Read cache share (%)')],
+    ['creation_token_percent', t('Cache creation share limit (%)')],
+    ['read_token_percent', t('Cache read share limit (%)')],
   ] as const
   return (
     <fieldset className='space-y-4 rounded-lg border p-4'>
@@ -46,7 +46,7 @@ export function CachePolicyEditor({ value, onChange, channel = false }: Props) {
       </legend>
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated. Defaults: creation 20%, read 60%; samples are independent.'
+          'Accounting only. Real upstream cache usage takes priority. Missing or zero cache usage is simulated from matching input prefixes. Cache expires after 5 minutes without a successful creation or read.'
         )}
       </p>
       {channel ? (
@@ -112,6 +112,11 @@ export function CachePolicyEditor({ value, onChange, channel = false }: Props) {
           </label>
         ))}
       </div>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Triggers are sampled independently when creation or reading is possible. Shares are limits on sent input tokens. Only uncached input can be created, and reads cannot exceed the matching cache already created.'
+        )}
+      </p>
       <p className='text-muted-foreground text-xs'>
         {t(
           'Token shares must total at most 100%. Both trigger probabilities cannot be 100%.'

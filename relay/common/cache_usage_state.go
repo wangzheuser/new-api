@@ -13,12 +13,37 @@ type CacheUsageState struct {
 	Source   string                         `json:"source"`
 	Presence string                         `json:"presence"`
 	HasInput bool                           `json:"-"`
+	Input    int                            `json:"-"`
 	HasCache bool                           `json:"-"`
 	Reason   string                         `json:"reason,omitempty"`
 	Applied  bool                           `json:"applied"`
 	Creation int                            `json:"creation"`
 	Read     int                            `json:"read"`
 	Billed   int                            `json:"billed"`
+	Context  *CacheUsageContext             `json:"-"`
+	Matched  int                            `json:"matched,omitempty"`
+	State    string                         `json:"state,omitempty"`
+	Update   string                         `json:"update,omitempty"`
+	Identity string                         `json:"identity,omitempty"`
+}
+
+// CachePrefixPoint identifies a cached input range without retaining its content.
+type CachePrefixPoint struct {
+	Bytes  int    `json:"bytes"`
+	Tokens int    `json:"tokens"`
+	Hash   string `json:"hash"`
+}
+
+// CacheUsageContext is an attempt-local snapshot of the final upstream input.
+type CacheUsageContext struct {
+	Key          string
+	Prefix       []byte
+	Points       []CachePrefixPoint
+	Version      string
+	MatchedBytes int
+	CommitBytes  int
+	CommitTokens int
+	Committed    bool
 }
 
 // InitInputPolicyState resets only attempt state; the request's independent samples survive retry.

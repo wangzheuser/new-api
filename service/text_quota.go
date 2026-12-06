@@ -487,6 +487,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
+	if settleErr == nil {
+		commitCacheUsagePrefix(ctx, relayInfo)
+	}
 
 	logModel := relayInfo.GetRequestedModelName()
 	if strings.HasPrefix(logModel, "gpt-4-gizmo") {

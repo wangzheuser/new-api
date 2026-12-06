@@ -13,11 +13,13 @@ import (
 
 // TestClientContextUsageBillingIsolation reproduces the production counts without feeding client estimates back into billing.
 func TestClientContextUsageBillingIsolation(t *testing.T) {
+	resetCachePrefixTest(t)
 	ctx := newEntitlementBillingContext()
 	for _, before := range []int{275003, 100000} {
 		info := inputPolicyBillingInfo()
 		info.ContextTruncation.Before = before
 		info.CacheUsageSimulation.Presence = "present"
+		prepareCachePrefixTest(t, ctx, info, `{"model":"m","messages":[{"role":"user","content":"unchanged upstream context"}]}`)
 		original := &dto.Usage{PromptTokens: 114482, CompletionTokens: 40, TotalTokens: 114522, UsageSemantic: "openai"}
 		baseline := applyContextTruncationBilling(ctx, info, original)
 		baseline = applyCacheUsageSimulation(ctx, info, baseline)

@@ -8,6 +8,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/tokenkit"
 )
 
@@ -35,6 +36,7 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 	if a == nil || event == nil || a.finished {
 		return
 	}
+	a.info.ObserveCacheUsage(types.RelayFormatOpenAIResponses, raw)
 	if event.Response != nil {
 		a.info.ObserveResponseModel(event.Response.Model)
 	}

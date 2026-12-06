@@ -58,6 +58,7 @@ func (info *RelayInfo) ObserveCacheUsage(format types.RelayFormat, body []byte) 
 					s.Presence = "invalid"
 				} else if v.Int() > 0 {
 					s.HasInput = true
+					s.Input = max(s.Input, int(v.Int()))
 				}
 			}
 		}

@@ -16,9 +16,22 @@ func applyCacheUsageSimulation(c *gin.Context, info *relaycommon.RelayInfo, usag
 	if state.Reason != "" {
 		return usage
 	}
-	if info.StreamStatus != nil && info.StreamStatus.GetBillingFinalization() == relaycommon.BillingSettledPartial {
-		state.Reason = "partial_response"
-		return usage
+	if status := info.StreamStatus; status != nil {
+		outcome := status.OutcomeSnapshot()
+		terminal, _ := status.Terminal()
+		partial := status.GetBillingFinalization() == relaycommon.BillingSettledPartial || outcome.HasErrors ||
+			(info.IsStream && status.HasEnded() && !status.IsNormalEnd()) ||
+			(info.IsStream && outcome.ExpectsTerminal && outcome.Response == relaycommon.ResponseOutcomeUnknown && terminal == "")
+		switch outcome.Response {
+		case relaycommon.ResponseOutcomeFailed, relaycommon.ResponseOutcomeCancelled:
+			partial = true
+		case relaycommon.ResponseOutcomeIncomplete:
+			partial = partial || (outcome.IncompleteReason != "max_output_tokens" && outcome.IncompleteReason != "max_tokens")
+		}
+		if partial {
+			state.Reason = "partial_response"
+			return usage
+		}
 	}
 	if state.HasCache || (state.Presence != "absent" && state.Presence != "present") {
 		state.Reason = "upstream_cache_" + state.Presence
@@ -42,14 +55,48 @@ func applyCacheUsageSimulation(c *gin.Context, info *relaycommon.RelayInfo, usag
 		state.Reason = "missing_upstream_input"
 		return usage
 	}
-	creation, read := dto.SplitCacheUsage(total, state.Policy, state.Samples)
+	if state.Context == nil {
+		state.Reason = "missing_cache_context"
+		return usage
+	}
+	sent := total
+	if state.Input > 0 {
+		sent = min(sent, state.Input)
+	}
+	if truncation := info.ContextTruncation; truncation != nil && truncation.Applied {
+		sent = min(sent, truncation.Upstream)
+	}
+	if sent <= 0 {
+		state.Reason = "missing_upstream_input"
+		return usage
+	}
+	snapshot := state.Context
+	matchedBytes, matched := matchCacheUsagePrefix(snapshot.Prefix, snapshot.Points)
+	matched = min(matched, sent)
+	creation, read := dto.SplitCacheUsage(sent, state.Policy, state.Samples)
+	creation = min(creation, sent-matched)
+	read = min(read, matched)
+	if matchedBytes == len(snapshot.Prefix) {
+		creation = 0
+	}
+	state.Matched = matched
+	snapshot.MatchedBytes = matchedBytes
 	state.Creation = creation
 	state.Read = read
 	state.Billed = total
 	state.Applied = creation > 0 || read > 0
 	if !state.Applied {
 		state.Reason = "not_triggered"
+		if matched == 0 && state.Samples[1] < state.Policy.Percentages()[1] {
+			state.Reason = "cold_cache"
+		}
 		return usage
+	}
+	snapshot.CommitTokens = matched + creation
+	snapshot.CommitBytes = matchedBytes
+	if creation > 0 {
+		// shortcut: byte checkpoints approximate token boundaries; use model token offsets if exact prefix accounting is required.
+		snapshot.CommitBytes += max(1, int(int64(len(snapshot.Prefix)-matchedBytes)*int64(creation)/int64(sent-matched)))
 	}
 	result := *usage
 	result.UsageSemantic = summary.UsageSemantic

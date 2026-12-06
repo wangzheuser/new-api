@@ -43,6 +43,16 @@ func Unmarshal(data []byte, v any) error {
 	return kitutil.Unmarshal(data, v)
 }
 
+// UnmarshalWithNumbers preserves exact numbers in schema-free JSON fingerprints.
+func UnmarshalWithNumbers(data []byte, v any) error {
+	if !json.Valid(data) {
+		return Unmarshal(data, v)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(v)
+}
+
 func UnmarshalJsonStr(data string, v any) error {
 	return kitutil.UnmarshalJsonStr(data, v)
 }

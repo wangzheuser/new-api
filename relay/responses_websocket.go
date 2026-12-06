@@ -700,7 +700,7 @@ func sameAdvancedRouteAuth(current *appdto.AdvancedCustomRouteAuth, locked *dto.
 }
 
 func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, req dto.OpenAIResponsesRequest, generate common.RawMessage, streamID string) ([]byte, *types.NewAPIError) {
-	_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
+	adaptor, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -713,6 +713,20 @@ func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, 
 		if err := info.ValidateInputPolicyBody(jsonData); err != nil {
 			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
+	}
+	if info.CacheUsageSimulation != nil && info.CacheUsageSimulation.Reason == "" {
+		headers := http.Header{}
+		if err := adaptor.SetupRequestHeader(c, &headers, info); err != nil {
+			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+		overrides, err := relaychannel.ResolveHeaderOverride(info, c)
+		if err != nil {
+			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+		for name, value := range overrides {
+			headers.Set(name, value)
+		}
+		service.PrepareCacheUsageSimulation(c, info, jsonData, headers)
 	}
 	event, err := buildResponsesWSCreateEvent(jsonData, generate, streamID)
 	if err != nil {

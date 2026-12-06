@@ -320,14 +320,35 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 }
 
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
-	if info != nil && info.ValidateInputPolicyBody != nil {
+	var cacheBody []byte
+	cacheEnabled := info != nil && info.CacheUsageSimulation != nil && info.CacheUsageSimulation.Reason == ""
+	if cacheEnabled {
+		switch info.RelayMode {
+		case constant.RelayModeUnknown, constant.RelayModeChatCompletions, constant.RelayModeCompletions, constant.RelayModeResponses, constant.RelayModeResponsesCompact, constant.RelayModeGemini:
+		default:
+			info.CacheUsageSimulation.Reason = "unsupported_request"
+			cacheEnabled = false
+		}
+	}
+	if sized, ok := requestBody.(common2.ReplayableBody); ok && sized.Size() > 8<<20 && cacheEnabled {
+		info.CacheUsageSimulation.Reason = "cache_context_too_large"
+		cacheEnabled = false
+	}
+	if sized, ok := requestBody.(interface{ Len() int }); ok && sized.Len() > 8<<20 && cacheEnabled {
+		info.CacheUsageSimulation.Reason = "cache_context_too_large"
+		cacheEnabled = false
+	}
+	if info != nil && (info.ValidateInputPolicyBody != nil || cacheEnabled) {
 		body, err := io.ReadAll(requestBody)
 		if err != nil {
 			return nil, err
 		}
-		if err = info.ValidateInputPolicyBody(body); err != nil {
-			return nil, err
+		if info.ValidateInputPolicyBody != nil {
+			if err = info.ValidateInputPolicyBody(body); err != nil {
+				return nil, err
+			}
 		}
+		cacheBody = body
 		requestBody = bytes.NewReader(body)
 	}
 
@@ -353,6 +374,9 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, err
 	}
 	applyHeaderOverrideToRequest(req, headerOverride)
+	if cacheEnabled {
+		service.PrepareCacheUsageSimulation(c, info, cacheBody, req.Header)
+	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)

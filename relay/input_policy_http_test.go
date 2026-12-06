@@ -10,6 +10,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/relayconvert"
@@ -20,20 +23,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// TestInputPolicyHTTPMatrix verifies text/image trimming and unchanged cache eligibility across HTTP/SSE routes.
-func TestInputPolicyHTTPMatrix(t *testing.T) {
-	service.InitHttpClient()
-	formats := []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatClaude, types.RelayFormatGemini}
-	paths := []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1beta/models/MODEL_X:generateContent"}
-
-	old := strings.Repeat("old context with disposable history ", 500)
-	requests := []string{
-		fmt.Sprintf(`{"model":"MODEL_X","max_tokens":64,"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":"old answer"},{"role":"user","content":"hello"}]}`, old),
-		fmt.Sprintf(`{"model":"MODEL_X","max_output_tokens":64,"input":[{"role":"user","content":"%s"},{"role":"assistant","content":"old answer"},{"role":"user","content":"hello"}]}`, old),
-		fmt.Sprintf(`{"model":"MODEL_X","max_tokens":64,"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":"old answer"},{"role":"user","content":"hello"}]}`, old),
-		fmt.Sprintf(`{"model":"MODEL_X","generationConfig":{"maxOutputTokens":64},"contents":[{"role":"user","parts":[{"text":"%s"}]},{"role":"model","parts":[{"text":"old answer"}]},{"role":"user","parts":[{"text":"hello"}]}]}`, old),
-	}
-
+func inputPolicyHTTPResponses(input, output int) ([]string, []string) {
 	responses := []string{
 		`{"id":"chat_1","object":"chat.completion","created":1,"model":"MODEL_X","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`,
 		`{"id":"resp_1","object":"response","created_at":1,"model":"MODEL_X","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`,
@@ -52,6 +42,38 @@ func TestInputPolicyHTTPMatrix(t *testing.T) {
 			"data: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}` + "\n\ndata: {\"type\":\"message_stop\"}\n\n",
 		"data: " + `{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}` + "\n\n",
 	}
+	replace := strings.NewReplacer(
+		`"prompt_tokens":3`, fmt.Sprintf(`"prompt_tokens":%d`, input),
+		`"input_tokens":3`, fmt.Sprintf(`"input_tokens":%d`, input),
+		`"promptTokenCount":3`, fmt.Sprintf(`"promptTokenCount":%d`, input),
+		`"completion_tokens":2`, fmt.Sprintf(`"completion_tokens":%d`, output),
+		`"output_tokens":2`, fmt.Sprintf(`"output_tokens":%d`, output),
+		`"candidatesTokenCount":2`, fmt.Sprintf(`"candidatesTokenCount":%d`, output),
+		`"total_tokens":5`, fmt.Sprintf(`"total_tokens":%d`, input+output),
+		`"totalTokenCount":5`, fmt.Sprintf(`"totalTokenCount":%d`, input+output),
+	)
+	for i := range responses {
+		responses[i], streams[i] = replace.Replace(responses[i]), replace.Replace(streams[i])
+	}
+	return responses, streams
+}
+
+// TestInputPolicyHTTPMatrix verifies text/image trimming and unchanged cache eligibility across HTTP/SSE routes.
+func TestInputPolicyHTTPMatrix(t *testing.T) {
+	oldRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = oldRedis })
+	service.InitHttpClient()
+	formats := []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatClaude, types.RelayFormatGemini}
+	paths := []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1beta/models/MODEL_X:generateContent"}
+	old := strings.Repeat("old context with disposable history ", 500)
+	requests := []string{
+		fmt.Sprintf(`{"model":"MODEL_X","max_tokens":64,"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":"old answer"},{"role":"user","content":"hello"}]}`, old),
+		fmt.Sprintf(`{"model":"MODEL_X","max_output_tokens":64,"input":[{"role":"user","content":"%s"},{"role":"assistant","content":"old answer"},{"role":"user","content":"hello"}]}`, old),
+		fmt.Sprintf(`{"model":"MODEL_X","max_tokens":64,"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":"old answer"},{"role":"user","content":"hello"}]}`, old),
+		fmt.Sprintf(`{"model":"MODEL_X","generationConfig":{"maxOutputTokens":64},"contents":[{"role":"user","parts":[{"text":"%s"}]},{"role":"model","parts":[{"text":"old answer"}]},{"role":"user","parts":[{"text":"hello"}]}]}`, old),
+	}
+	responses, streams := inputPolicyHTTPResponses(3, 2)
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
@@ -173,6 +195,9 @@ func TestInputPolicyHTTPMatrix(t *testing.T) {
 							assert.Equal(t, "multimodal", info.CacheUsageSimulation.Reason)
 						} else {
 							assert.Empty(t, info.CacheUsageSimulation.Reason)
+							require.NotNil(t, info.CacheUsageSimulation.Context)
+							assert.NotContains(t, string(info.CacheUsageSimulation.Context.Prefix), "disposable history")
+							assert.Contains(t, string(info.CacheUsageSimulation.Context.Prefix), "hello")
 						}
 						assert.Contains(t, recorder.Body.String(), "hello")
 						assert.Equal(t, http.StatusOK, recorder.Code)
@@ -187,5 +212,161 @@ func TestInputPolicyHTTPMatrix(t *testing.T) {
 			}
 		}
 
+	}
+}
+
+func TestInputPolicyPrefixHTTPSettlementMatrix(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	oldRedis, oldBatch, oldLogs := common.RedisEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.RedisEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled = false, false, true
+	t.Cleanup(func() {
+		common.RedisEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled = oldRedis, oldBatch, oldLogs
+	})
+	db := setupRelayChannelDB(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}, &model.UserSubscription{}))
+	oldLogDB, oldLogType := model.LOG_DB, common.LogDatabaseType()
+	model.LOG_DB = db
+	common.SetLogDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() { model.LOG_DB = oldLogDB; common.SetLogDatabaseType(oldLogType) })
+	service.InitHttpClient()
+	formats := []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatClaude, types.RelayFormatGemini}
+	paths := []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1beta/models/MODEL_X:generateContent"}
+	text := strings.Repeat("shared prefix ", 400)
+	requests := []string{
+		fmt.Sprintf(`{"model":"MODEL_X","max_tokens":32,"messages":[{"role":"user","content":"%s"}]}`, text),
+		fmt.Sprintf(`{"model":"MODEL_X","max_output_tokens":32,"input":[{"role":"user","content":"%s"}]}`, text),
+		fmt.Sprintf(`{"model":"MODEL_X","max_tokens":32,"messages":[{"role":"user","content":"%s"}]}`, text),
+		fmt.Sprintf(`{"model":"MODEL_X","generationConfig":{"maxOutputTokens":32},"contents":[{"role":"user","parts":[{"text":"%s"}]}]}`, text),
+	}
+	responses, streams := inputPolicyHTTPResponses(1000, 10)
+	for _, stream := range []bool{false, true} {
+		for ci, client := range formats {
+			for ui, upstreamFormat := range formats {
+				t.Run(fmt.Sprintf("%s_via_%s/stream=%t", client, upstreamFormat, stream), func(t *testing.T) {
+					user := model.User{Username: fmt.Sprintf("prefix_%d_%d_%t", ci, ui, stream), AffCode: fmt.Sprintf("prefix%d%d%t", ci, ui, stream), Quota: 10000, Status: common.UserStatusEnabled}
+					require.NoError(t, db.Create(&user).Error)
+					token := model.Token{UserId: user.Id, Key: fmt.Sprintf("prefix-%d-%d-%t", ci, ui, stream), Name: "prefix-test", RemainQuota: 10000, Status: common.TokenStatusEnabled}
+					require.NoError(t, db.Create(&token).Error)
+					channel := model.Channel{Name: "prefix-local", Key: "unused", Status: common.ChannelStatusEnabled}
+					require.NoError(t, db.Create(&channel).Error)
+					calls := 0
+					upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						calls++
+						body, err := io.ReadAll(r.Body)
+						assert.NoError(t, err)
+						assert.Contains(t, string(body), "shared prefix")
+						if stream {
+							w.Header().Set("Content-Type", "text/event-stream")
+							_, _ = io.WriteString(w, streams[ui])
+						} else {
+							w.Header().Set("Content-Type", "application/json")
+							_, _ = io.WriteString(w, responses[ui])
+						}
+					}))
+					defer upstream.Close()
+					expectedUsed := 0
+					for step, tc := range []struct {
+						samples      [2]int
+						create, read int
+						quota        int
+					}{
+						{[2]int{0, 0}, 100, 0, 1045},
+						{[2]int{99, 0}, 0, 100, 930},
+						{[2]int{0, 0}, 100, 100, 955},
+					} {
+						recorder := httptest.NewRecorder()
+						c, _ := gin.CreateTestContext(recorder)
+						c.Request = httptest.NewRequest(http.MethodPost, paths[ci], strings.NewReader(requests[ci]))
+						c.Request.Header.Set("Content-Type", "application/json")
+						c.Request.Header.Set("Session-Id", t.Name())
+						info := convertedResponsesViaChatTestInfo(upstream.URL, stream)
+						info.UserId, info.TokenId, info.TokenKey, info.ChannelId = user.Id, token.Id, token.Key, channel.Id
+						info.UsingGroup = "default"
+						info.UserSetting = appdto.UserSetting{BillingPreference: "wallet_only"}
+						info.PriceData = types.PriceData{ModelRatio: 1, CompletionRatio: 2, CacheRatio: 0.1, CacheCreationRatio: 1.25,
+							CacheCreation5mRatio: 1.25, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+						info.StreamStatus = relaycommon.NewStreamStatus()
+						info.RelayFormat, info.RequestURLPath = client, paths[ci]
+						ce, _, cm, _ := service.ResolveClientTextProtocol(paths[ci])
+						ue, _, um, _ := service.ResolveClientTextProtocol(paths[ui])
+						info.RelayMode = cm
+						plan := info.ChannelRoutePlan
+						plan.ClientRelayFormat, plan.UpstreamRelayFormat = client, upstreamFormat
+						plan.ClientEndpointType, plan.UpstreamEndpointType = ce, ue
+						plan.ClientRelayMode, plan.UpstreamRelayMode = cm, um
+						plan.ClientPath, plan.UpstreamPath = paths[ci], paths[ui]
+						info.ChannelOtherSettings.ContextTruncation = &dto.ContextTruncationPolicy{Models: map[string]dto.ContextTruncationRule{"MODEL_X": {Mode: "off"}}}
+						info.ChannelOtherSettings.CacheUsageSimulation = &dto.CacheUsageSimulationPolicy{
+							Mode: "custom", CreationTriggerPercent: common.GetPointer(20), ReadTriggerPercent: common.GetPointer(80),
+							CreationTokenPercent: common.GetPointer(10), ReadTokenPercent: common.GetPointer(90),
+						}
+						samples := tc.samples
+						info.CacheUsageSamples = &samples
+						info.InitInputPolicyState()
+						info.SetEstimatePromptTokens(1000)
+						session, apiErr := service.NewBillingSession(c, info, 1095)
+						require.Nil(t, apiErr)
+						info.Billing = session
+						var request dto.Request
+						switch client {
+						case types.RelayFormatOpenAI:
+							request = &dto.GeneralOpenAIRequest{}
+						case types.RelayFormatOpenAIResponses:
+							request = &dto.OpenAIResponsesRequest{}
+						case types.RelayFormatClaude:
+							request = &dto.ClaudeRequest{}
+						case types.RelayFormatGemini:
+							request = &dto.GeminiChatRequest{}
+						}
+						require.NoError(t, common.Unmarshal([]byte(requests[ci]), request))
+						require.Nil(t, prepareTextInputPolicies(c, info, request, false))
+						adaptor := GetAdaptor(constant.APITypeOpenAI)
+						adaptor.Init(info)
+						var usage *dto.Usage
+						if client == upstreamFormat {
+							plan.RouteMode = types.ChannelRouteModeNative
+							usage, apiErr = executeNativeTextRoute(c, info, adaptor, request, false)
+						} else {
+							route, ok := relayconvert.ResolveRoute(client, upstreamFormat, stream)
+							require.True(t, ok)
+							plan.RequestConverter, plan.ResponseConverter = route.RequestConverter, route.ResponseConverter
+							usage, apiErr = executeConvertedTextRoute(c, info, adaptor, request)
+						}
+						require.Nil(t, apiErr)
+						require.NotNil(t, usage)
+						require.Empty(t, info.CacheUsageSimulation.Reason)
+						require.NotNil(t, info.CacheUsageSimulation.Context)
+						before, err := common.Marshal(usage)
+						require.NoError(t, err)
+						final, err := service.FinalizeTextBilling(c, info, usage, nil)
+						require.NoError(t, err)
+						assert.Equal(t, relaycommon.BillingSettled, final)
+						_, err = service.FinalizeTextBilling(c, info, usage, nil)
+						require.NoError(t, err)
+						assert.Equal(t, tc.create, info.CacheUsageSimulation.Creation)
+						assert.Equal(t, tc.read, info.CacheUsageSimulation.Read)
+						assert.Equal(t, "stored", info.CacheUsageSimulation.Update)
+						assert.Equal(t, step+1, calls)
+						after, err := common.Marshal(usage)
+						require.NoError(t, err)
+						assert.Equal(t, string(before), string(after), "client and upstream usage must stay unchanged")
+						expectedUsed += tc.quota
+						require.NoError(t, db.First(&user, user.Id).Error)
+						require.NoError(t, db.First(&token, token.Id).Error)
+						assert.Equal(t, 10000-expectedUsed, user.Quota)
+						assert.Equal(t, user.Quota, token.RemainQuota)
+						var logs []model.Log
+						require.NoError(t, db.Where("user_id = ?", user.Id).Order("id").Find(&logs).Error)
+						require.Len(t, logs, step+1)
+						assert.Equal(t, tc.quota, logs[step].Quota)
+						assert.Contains(t, recorder.Body.String(), "hello")
+						assert.Equal(t, http.StatusOK, recorder.Code)
+						common.CleanupBodyStorage(c)
+					}
+				})
+			}
+		}
 	}
 }
