@@ -608,7 +608,7 @@ type textResponseBody struct {
 func (b *textResponseBody) recordTimeout() {
 	b.once.Do(func() {
 		_, clientSafe := service.TextReplaySafety(b.client)
-		safe := clientSafe && service.UpstreamTextSafeAfterTimeout(b.request)
+		safe := clientSafe && service.UpstreamTextSafeAfterTimeout(b.request, b.info.GetFinalRequestRelayFormat())
 		b.info.TimeoutReplaySafe = &safe
 	})
 }

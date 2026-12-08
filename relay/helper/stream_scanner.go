@@ -232,7 +232,7 @@ func initialStreamRejection(c *gin.Context, data string, resp *http.Response, in
 			}
 		}
 		_, clientSafe := service.TextReplaySafety(c)
-		if !clientSafe || !service.UpstreamTextSafeAfterTimeout(resp.Request) {
+		if !clientSafe || !service.UpstreamTextSafeAfterTimeout(resp.Request, info.GetFinalRequestRelayFormat()) {
 			return nil
 		}
 		status = http.StatusBadGateway

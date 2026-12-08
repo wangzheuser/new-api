@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/hot"
@@ -93,11 +94,15 @@ func TextReplaySafety(c *gin.Context) (portable, safeAfterTimeout bool) {
 	if common.DecodeJson(reader, &request) != nil || request == nil || !protocolValueReplayable(request) {
 		return false, false
 	}
-	return true, textSafeAfterTimeout(request)
+	var format types.RelayFormat
+	if c.Request != nil && c.Request.URL != nil {
+		_, format, _, _ = ResolveClientTextProtocol(c.Request.URL.Path)
+	}
+	return true, textSafeAfterTimeout(request, format)
 }
 
 // UpstreamTextSafeAfterTimeout examines the actual converted/overridden body while its owner is still active.
-func UpstreamTextSafeAfterTimeout(req *http.Request) bool {
+func UpstreamTextSafeAfterTimeout(req *http.Request, format types.RelayFormat) bool {
 	if req == nil || req.GetBody == nil {
 		return false
 	}
@@ -110,7 +115,7 @@ func UpstreamTextSafeAfterTimeout(req *http.Request) bool {
 	if common.DecodeJson(reader, &body) != nil || (body["messages"] == nil && body["input"] == nil && body["contents"] == nil) {
 		return false
 	}
-	return protocolValueReplayable(body) && textSafeAfterTimeout(body)
+	return protocolValueReplayable(body) && textSafeAfterTimeout(body, format)
 }
 
 // These gateway/proxy responses do not prove that the upstream operation was rejected.
@@ -118,7 +123,7 @@ func IsUpstreamTimeoutStatus(status int) bool {
 	return status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout || status == 524
 }
 
-func textSafeAfterTimeout(request map[string]any) bool {
+func textSafeAfterTimeout(request map[string]any, format types.RelayFormat) bool {
 	model, _ := request["model"].(string)
 	model = model[strings.LastIndexByte(model, '/')+1:]
 	if strings.HasPrefix(model, "gpt-") && (strings.Contains(model, "-search-preview") || strings.Contains(model, "-search-api")) ||
@@ -144,9 +149,14 @@ func textSafeAfterTimeout(request map[string]any) bool {
 		return false
 	}
 	if tools, ok := request["tools"].([]any); ok {
+		webSearchDisabled := format == types.RelayFormatOpenAIResponses && request["tool_choice"] == "none"
 		for _, item := range tools {
 			tool, _ := item.(map[string]any)
 			kind, _ := tool["type"].(string)
+			// Other hosted tools can have setup side effects even when tool calls are disabled.
+			if webSearchDisabled && (kind == dto.BuildInToolWebSearch || kind == dto.BuildInToolWebSearchPreview) {
+				continue
+			}
 			if kind == "function" || kind == "custom" || (kind == "" && tool["name"] != nil && tool["input_schema"] != nil) {
 				continue
 			}

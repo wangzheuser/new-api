@@ -40,6 +40,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const disabledSearchBody = `{"model":"MODEL_X","input":"hello","stream":true,"tool_choice":"none","tools":[{"type":"web_search_preview"}]}`
 	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
 		for _, scenario := range []struct {
 			name          string
@@ -59,6 +60,8 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			stop          string
 			searchOptions bool
 			injectSearch  bool
+			responsesBody string
+			forceToolAuto bool
 			sseError      string
 			ssePrefix     string
 		}{
@@ -77,6 +80,10 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "Responses nonstream plain transport timeout", responses: true, bodyTimeout: true, stop: "transport", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Chat hosted first payload timeout", headerTimeout: true, searchOptions: true, backup: true, wantKeys: []string{"KEY_A"}},
 			{name: "Responses hosted timeout after headers", responses: true, headerTimeout: true, flushHeaders: true, injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses disabled web search after headers", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, recover: true, backup: true, responsesBody: disabledSearchBody, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses disabled web search first server error", responses: true, normalized: true, sseError: "server_error", message: "busy", recover: true, backup: true, responsesBody: strings.Replace(disabledSearchBody, "web_search_preview", "web_search", 1), wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses disabled web search overridden upstream", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: disabledSearchBody, forceToolAuto: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses disabled web search with MCP", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: `{"model":"MODEL_X","input":"hello","stream":true,"tool_choice":"none","tools":[{"type":"web_search_preview"},{"type":"mcp","server_label":"fixture","server_url":"https://example.invalid/mcp"}]}`, wantKeys: []string{"KEY_A"}},
 			{name: "plain timeout after headers", headerTimeout: true, flushHeaders: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "pinned channel rotates keys", stop: "same_channel", status: 429, message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "pinned channel cannot use backup", stop: "same_channel", status: 500, message: "upstream failed", backup: true, wantKeys: []string{"KEY_A"}},
@@ -174,6 +181,17 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					key := r.Header.Get("X-Api-Key")
 					if scenario.normalized {
 						key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					}
+					if scenario.responsesBody != "" {
+						var wire struct {
+							ToolChoice string `json:"tool_choice"`
+						}
+						assert.NoError(t, common.DecodeJson(r.Body, &wire))
+						wantChoice := "none"
+						if scenario.forceToolAuto {
+							wantChoice = "auto"
+						}
+						assert.Equal(t, wantChoice, wire.ToolChoice)
 					}
 					if scenario.searchOptions || scenario.injectSearch {
 						body, err := io.ReadAll(r.Body)
@@ -316,6 +334,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				if scenario.injectSearch {
 					channel.ParamOverride = common.GetPointer(`{"tools":[{"type":"web_search_20250305","name":"web_search"}]}`)
 				}
+				if scenario.forceToolAuto {
+					channel.ParamOverride = common.GetPointer(`{"tool_choice":"auto"}`)
+				}
 				require.NoError(t, db.Create(channel).Error)
 				require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "MODEL_X", ChannelId: channel.Id, Enabled: true, Priority: channel.Priority}).Error)
 				if scenario.backup {
@@ -397,6 +418,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				}
 				if scenario.stop == "provider_state" || scenario.providerState {
 					clientBody = `{"model":"MODEL_X","input":"hello","stream":true,"cachedContent":"cachedContents/1"}`
+				}
+				if scenario.responsesBody != "" {
+					clientBody = scenario.responsesBody
 				}
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(clientBody))
 				request.Header.Set("Content-Type", "application/json")
@@ -495,6 +519,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 							assert.Equal(t, "headers_only", details.Admin.Stream)
 						} else if scenario.dialFailure {
 							assert.True(t, details.Admin.NotSent)
+							assert.Equal(t, "headers_only", details.Admin.Stream)
+						} else if scenario.headerTimeout {
+							assert.Zero(t, details.Admin.HTTPStatus)
 							assert.Equal(t, "headers_only", details.Admin.Stream)
 						} else {
 							assert.Equal(t, http.StatusOK, details.Admin.HTTPStatus)
