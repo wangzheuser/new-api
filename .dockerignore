@@ -10,3 +10,30 @@ docs
 /web/node_modules
 /web/dist
 !THIRD-PARTY-LICENSES.md
+
+# Dependencies and outputs are recreated by the Linux build stages.
+**/node_modules
+**/_node_modules
+/web/default/dist
+/web/classic/dist
+**/.rsbuild
+**/*.tsbuildinfo
+
+# Confirmed generated, untracked artifact trees; keep other artifacts available.
+/artifacts/designs
+/artifacts/smoke-20261026
+/artifacts/ui-audit-20261112
+
+# Local-only development and release workspaces.
+/.local-tests
+/logs
+/.playwright-mcp
+/.omx
+/$e
+**/go-cache
+**/bun-cache
+
+# Root runtime configuration; preserve workspace public build configuration.
+/.env
+/.env.*
+!/.env.example

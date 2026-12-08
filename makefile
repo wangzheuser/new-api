@@ -42,16 +42,12 @@ dev-web:
 
 dev: dev-api dev-web
 
-# The main package embeds the ignored web/dist output and is covered after build-web.
+# Daily discovery skips the root main package because it embeds ignored web/dist.
 test:
-	@echo "Testing root Go module..."
-	@root_module=$$(GOWORK=off go list -m); \
-		root_packages=$$(GOWORK=off go list -e ./... | grep -vxF "$$root_module"); \
-		GOWORK=off go test $$root_packages
-	@echo "Testing relaykit Go module..."
-	@cd relaykit && GOWORK=off go test ./...
-	@echo "Testing tokenkit Go module..."
-	@cd tokenkit && GOWORK=off go test ./...
+	@echo "Testing Go package discovery helper..."
+	@python3 scripts/test_go_test_packages.py
+	@echo "Testing root, relaykit, and tokenkit Go packages..."
+	@python3 scripts/go-test-packages.py run --module all --parallel 2 --test-parallel 2 -- -count=1
 
 reset-setup:
 	@echo "Resetting local setup wizard state..."

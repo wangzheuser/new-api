@@ -140,11 +140,11 @@ deploy/blue-green/build-local.sh prepare \
 
 脚本固定执行：
 
-1. Default 类型检查和构建、Classic 测试和构建；
+1. 顺序执行 Default 类型检查和构建、Classic 测试和构建；任一失败仍运行另一套并保留独立日志，最后统一以非零状态终止；
 2. 在合并旧资源前归档两套 target-clean-dist；
 3. 合并一代 source-production-clean-dist；
 4. 验证入口资源、精确版本和 chunk reload 标记；
-5. 执行资源合并回归测试和 `go test ./...`；
+5. 执行资源合并回归测试，并用 `scripts/go-test-packages.py` 从精确提交树生成根模块、`relaykit`、`tokenkit` 的显式包清单；发布验证包含根主包，不递归扫描依赖目录；保存清单并以 `-p 2`、`-parallel 2` 执行测试；
 6. 使用固定 Go 工具链交叉编译：
 
    ```text
@@ -153,12 +153,47 @@ deploy/blue-green/build-local.sh prepare \
 
 7. 通过 Dockerfile 的 `runtime-local` 目标组装镜像，验证 OCI revision 和 `linux/amd64`；
 8. 启动临时 SQLite 容器，验证精确版本和首页；
-9. 使用 `docker save | zstd -T0 -3` 生成 `.tar.zst`，执行 `zstd -t` 和 SHA-256；
+9. 使用 `docker save | zstd -T${ZSTD_THREADS:-2} -3` 生成 `.tar.zst`，执行 `zstd -t` 和 SHA-256；默认 2 线程，`ZSTD_THREADS=0` 显式恢复自动线程，实际值写入 `release.env`；
 10. 写入不含凭据的 `release.env`。
 
 同一提交的完整制品和 SHA 均正确时直接复用；只有显式 `--force` 才重新构建。
 构建使用本次专用 Buildx Builder；Bun 安装缓存和 Go 编译缓存位于构建临时目录，
-构建结束时随目录清除。Go 模块下载缓存及其他项目共享的 Docker 缓存不做全局清理。
+构建结束时随目录清除。Windows/Git Bash 本地可将 `TMPDIR=/c/BuildWork/new-api`
+指向 SSD；生产 Linux 默认保留系统 `/tmp`，需要 SSD 临时盘时由调用环境显式设置。
+Go 模块下载缓存及其他项目共享的 Docker 缓存不做全局清理。
+
+默认资源预算为 `GO_BUILD_JOBS=2`、`GO_TEST_PARALLEL=2`、`GO_MAX_PROCS=4`、
+`ZSTD_THREADS=2`。构建日志记录最终预算，并写入 `release.env`；通过环境变量可按任务进程覆盖。
+设置 `ZSTD_THREADS=0` 可恢复 zstd 自动线程。Default 与 Classic 顺序执行；第一套失败后仍运行第二套，
+保留独立日志并以汇总非零状态阻断后续资源合并、编译和镜像组装。Go 编译缓存仍隔离于本次 WORK，
+SSD 只改变临时目录所在介质，不改变缓存生命周期与 release identity。
+
+Docker 构建要求启用 BuildKit，使用其内置 Dockerfile 前端支持稳定的 `RUN --mount=type=cache`
+语法，不额外拉取 Dockerfile 前端镜像。缓存属于选定 builder，独立 builder 不自动复用默认
+builder 的内容缓存，首次构建仍需访问基础镜像和依赖源。完整 Docker 构建的版本优先级为
+非空 `VERSION`、非空 `--build-arg RELEASE_VERSION=...`、`dev-local`；Default 解析的版本文件
+同时交给 Go 编译，确保前后端一致。Classic 和 backend-only 构建采用同一优先级，
+正式 `runtime-local` 的宿主机版本与 OCI 标签契约保持原样。
+
+### 5.4 Windows 日常验证入口（非发布）
+
+在当前工作副本运行：
+
+```powershell
+pwsh -NoProfile -File ./scripts/dev-build.ps1 -Task test
+pwsh -NoProfile -File ./scripts/dev-build.ps1 -Task all
+```
+
+入口从 PATH 解析所需工具，也接受 `-GoBin`、`-BunBin`、`-PythonBin` 指定可执行文件；
+仅检查当前任务用到的工具。缓存默认位于 `$env:LOCALAPPDATA/new-api/cache`，可用
+`-CacheRoot`、`-BuildTemp` 指向项目专用 SSD 目录。并发通过 `-GoMaxProcs`、
+`-GoBuildJobs`、`-GoTestParallel` 调整，默认分别为 4、2、2。所有环境变量在成功或失败后恢复，
+不修改全局 Go 配置、系统 PATH 或其他项目缓存。
+
+`test` 保留日常跳过根主包的行为；`all` 先顺序安装、验证和构建两个前端，更新本地嵌入入口，
+再执行包含根主包的三模块测试。若当前 `VERSION` 为空，日常前端验证使用
+`dev-<当前12位提交>-local` 标识，不改写版本文件，也不冒充正式发布版本。日常嵌入目录保留已有哈希资源，支持重复构建；它不是发布所需的
+clean-dist。该入口既不创建发布制品，也不提交、推送或部署；正式发布继续使用上面的精确提交流程。
 
 ## 6. 上传与备份
 

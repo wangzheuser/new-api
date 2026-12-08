@@ -108,6 +108,10 @@ REMOTE_COMMIT="$(git -C "$REPO" rev-parse origin/dev)"
 
 SHORT_SHA="${COMMIT:0:12}"
 VERSION="dev-${SHORT_SHA}-local-amd64"
+ZSTD_THREADS_REQUESTED="${ZSTD_THREADS:-2}"
+GO_BUILD_JOBS_REQUESTED="${GO_BUILD_JOBS:-2}"
+GO_TEST_PARALLEL_REQUESTED="${GO_TEST_PARALLEL:-2}"
+GO_MAX_PROCS_REQUESTED="${GO_MAX_PROCS:-4}"
 OUTPUT="${OUTPUT:-$HOME/.cache/new-api-deploy/releases/$SHORT_SHA}"
 ARTIFACTS="$OUTPUT/artifacts"
 MANIFEST="$OUTPUT/release.env"
@@ -122,6 +126,25 @@ if [[ "$FORCE" -eq 0 && -r "$MANIFEST" ]]; then
     exit 0
   fi
 fi
+
+ZSTD_THREADS="$ZSTD_THREADS_REQUESTED"
+GO_BUILD_JOBS="$GO_BUILD_JOBS_REQUESTED"
+GO_TEST_PARALLEL="$GO_TEST_PARALLEL_REQUESTED"
+GO_MAX_PROCS="$GO_MAX_PROCS_REQUESTED"
+[[ "$ZSTD_THREADS" =~ ^[0-9]+$ ]] || {
+  printf 'invalid_zstd_threads=%s\n' "$ZSTD_THREADS" >&2
+  exit 2
+}
+for setting in GO_BUILD_JOBS GO_TEST_PARALLEL GO_MAX_PROCS; do
+  value="${!setting}"
+  [[ "$value" =~ ^[1-9][0-9]*$ ]] || {
+    printf 'invalid_%s=%s\n' "$setting" "$value" >&2
+    exit 2
+  }
+done
+export GOMAXPROCS="$GO_MAX_PROCS"
+printf 'resource_budget go_build_jobs=%s go_test_parallel=%s gomaxprocs=%s zstd_threads=%s\n' \
+  "$GO_BUILD_JOBS" "$GO_TEST_PARALLEL" "$GOMAXPROCS" "$ZSTD_THREADS"
 
 mkdir -p "$ARTIFACTS" "$OUTPUT/logs"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/new-api-release-${SHORT_SHA}.XXXXXX")"
@@ -159,28 +182,22 @@ ln -s "$DEFAULT_TREE/web/node_modules" "$CLASSIC_TREE/web/node_modules"
 ln -s "$DEFAULT_TREE/web/node_modules/react-template/node_modules" "$CLASSIC_TREE/web/classic/node_modules"
 
 build_default() {
-  cd "$DEFAULT_TREE/web"
-  cd default
-  bun run typecheck
+  cd "$DEFAULT_TREE/web/default" || return $?
+  bun run typecheck || return $?
   DISABLE_ESLINT_PLUGIN=true VITE_REACT_APP_VERSION="$VERSION" bun run build
 }
 
 build_classic() {
-  cd "$CLASSIC_TREE/web"
-  cd classic
-  bun run test
+  cd "$CLASSIC_TREE/web/classic" || return $?
+  bun run test || return $?
   VITE_REACT_APP_VERSION="$VERSION" bun run build
 }
 
 start_epoch="$(date +%s)"
-build_default >"$OUTPUT/logs/default-build.log" 2>&1 &
-default_pid=$!
-build_classic >"$OUTPUT/logs/classic-build.log" 2>&1 &
-classic_pid=$!
 default_status=0
 classic_status=0
-wait "$default_pid" || default_status=$?
-wait "$classic_pid" || classic_status=$?
+(build_default) >"$OUTPUT/logs/default-build.log" 2>&1 || default_status=$?
+(build_classic) >"$OUTPUT/logs/classic-build.log" 2>&1 || classic_status=$?
 if [[ "$default_status" -ne 0 || "$classic_status" -ne 0 ]]; then
   printf 'frontend_build_failed default=%s classic=%s logs=%s\n' "$default_status" "$classic_status" "$OUTPUT/logs" >&2
   exit 1
@@ -190,8 +207,8 @@ printf 'frontend_build_seconds=%s\n' "$(( $(date +%s) - start_epoch ))"
 # Archive clean outputs before adding previous-production assets.
 DEFAULT_CLEAN_DIST_ARCHIVE="artifacts/default-clean-${SHORT_SHA}.tar.zst"
 CLASSIC_CLEAN_DIST_ARCHIVE="artifacts/classic-clean-${SHORT_SHA}.tar.zst"
-tar -C "$DEFAULT_TREE/web/default" -cf - dist | zstd -T0 -3 -q -f -o "$OUTPUT/$DEFAULT_CLEAN_DIST_ARCHIVE"
-tar -C "$CLASSIC_TREE/web/classic" -cf - dist | zstd -T0 -3 -q -f -o "$OUTPUT/$CLASSIC_CLEAN_DIST_ARCHIVE"
+tar -C "$DEFAULT_TREE/web/default" -cf - dist | zstd -T"$ZSTD_THREADS" -3 -q -f -o "$OUTPUT/$DEFAULT_CLEAN_DIST_ARCHIVE"
+tar -C "$CLASSIC_TREE/web/classic" -cf - dist | zstd -T"$ZSTD_THREADS" -3 -q -f -o "$OUTPUT/$CLASSIC_CLEAN_DIST_ARCHIVE"
 
 mkdir -p "$DEFAULT_TREE/web/classic/dist"
 cp -R "$CLASSIC_TREE/web/classic/dist"/. "$DEFAULT_TREE/web/classic/dist"/
@@ -212,9 +229,18 @@ done
 
 go_start="$(date +%s)"
 export GOCACHE="$WORK/go-cache"
-(cd "$DEFAULT_TREE" && "$GO_BIN" test ./...) >"$OUTPUT/logs/go-test.log" 2>&1
+python3 "$DEFAULT_TREE/scripts/go-test-packages.py" run \
+  --repo "$REPO" \
+  --source-root "$DEFAULT_TREE" \
+  --commit "$COMMIT" \
+  --module all \
+  --include-main \
+  --go "$GO_BIN" \
+  --parallel "$GO_BUILD_JOBS" \
+  --test-parallel "$GO_TEST_PARALLEL" \
+  -- -count=1 >"$OUTPUT/logs/go-test.log" 2>&1
 (cd "$DEFAULT_TREE" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOEXPERIMENT=greenteagc \
-  "$GO_BIN" build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION'" -o "$RUNTIME_CONTEXT/new-api")
+  "$GO_BIN" build -p "$GO_BUILD_JOBS" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION'" -o "$RUNTIME_CONTEXT/new-api")
 printf 'go_test_build_seconds=%s\n' "$(( $(date +%s) - go_start ))"
 
 cp "$DEFAULT_TREE/LICENSE" "$DEFAULT_TREE/NOTICE" "$DEFAULT_TREE/THIRD-PARTY-LICENSES.md" "$RUNTIME_CONTEXT/"
@@ -248,7 +274,7 @@ docker exec "$SMOKE_CONTAINER" wget -qO- http://127.0.0.1:3000/ | grep -q 'id="r
 docker rm -f "$SMOKE_CONTAINER" >/dev/null
 
 IMAGE_ARCHIVE="artifacts/new-api-${VERSION}.tar.zst"
-docker save "$IMAGE_TAG" | zstd -T0 -3 -q -f -o "$OUTPUT/$IMAGE_ARCHIVE"
+docker save "$IMAGE_TAG" | zstd -T"$ZSTD_THREADS" -3 -q -f -o "$OUTPUT/$IMAGE_ARCHIVE"
 zstd -t "$OUTPUT/$IMAGE_ARCHIVE" >/dev/null
 IMAGE_SHA256="$(sha256_file "$OUTPUT/$IMAGE_ARCHIVE")"
 DEFAULT_CLEAN_DIST_SHA256="$(sha256_file "$OUTPUT/$DEFAULT_CLEAN_DIST_ARCHIVE")"
@@ -267,6 +293,10 @@ ARCH=linux/amd64
 IMAGE_TAG=$IMAGE_TAG
 IMAGE_ID=$IMAGE_ID
 BUILDER_NAME=$BUILDER_NAME
+GO_BUILD_JOBS=$GO_BUILD_JOBS
+GO_TEST_PARALLEL=$GO_TEST_PARALLEL
+GO_MAX_PROCS=$GO_MAX_PROCS
+ZSTD_THREADS=$ZSTD_THREADS
 IMAGE_ARCHIVE=$IMAGE_ARCHIVE
 IMAGE_SHA256=$IMAGE_SHA256
 DEFAULT_CLEAN_DIST_ARCHIVE=$DEFAULT_CLEAN_DIST_ARCHIVE
