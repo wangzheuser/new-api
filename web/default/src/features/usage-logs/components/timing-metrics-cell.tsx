@@ -100,7 +100,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             />
           )}
           <span className='text-muted-foreground shrink-0'>
-            {t('First SSE event')}
+            {t('First token')}
           </span>
           <span className={cn('tabular-nums', textColorMap[firstTokenVariant])}>
             {firstTokenLabel}
@@ -162,16 +162,22 @@ interface StreamTpsCellProps {
   className?: string
 }
 
-/** Display end-to-end average speed and a post-first-event estimate for streams. */
+/** Prefer the higher rounded speed unless it reaches 500 t/s, then use the lower one. */
 export function StreamTpsCell(props: StreamTpsCellProps) {
   const { t } = useTranslation()
   const showStreamError =
     props.isStream && props.streamStatus && props.streamStatus.status !== 'ok'
   const durationSec = getLogDurationSeconds(props.useTimeSec, props.useTimeMs)
-  const averageTpsLabel =
-    durationSec > 0 && props.completionTokens > 0
-      ? `${Math.round(props.completionTokens / durationSec)} t/s`
-      : '—'
+  const averageTps = props.completionTokens / durationSec
+  let selectedTps: number | null = null
+  if (
+    durationSec > 0 &&
+    Number.isFinite(durationSec) &&
+    props.completionTokens > 0 &&
+    Number.isFinite(averageTps)
+  ) {
+    selectedTps = Math.round(averageTps)
+  }
   let postFirstDurationSec = 0
   if (props.isStream) {
     const frtMs = props.frtMs ?? 0
@@ -179,10 +185,18 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
       postFirstDurationSec = (durationSec * 1000 - frtMs) / 1000
     }
   }
-  const postFirstTpsLabel =
-    postFirstDurationSec > 0 && props.completionTokens > 0
-      ? `${Math.round(props.completionTokens / postFirstDurationSec)} t/s`
-      : '—'
+  const postFirstTps = props.completionTokens / postFirstDurationSec
+  if (
+    selectedTps != null &&
+    postFirstDurationSec > 0 &&
+    Number.isFinite(postFirstTps)
+  ) {
+    const roundedPostFirstTps = Math.round(postFirstTps)
+    const higherTps = Math.max(selectedTps, roundedPostFirstTps)
+    selectedTps =
+      higherTps >= 500 ? Math.min(selectedTps, roundedPostFirstTps) : higherTps
+  }
+  const tpsLabel = selectedTps == null ? '—' : `${selectedTps} t/s`
   const streamLabel = props.isStream ? t('Stream') : t('Non-stream')
 
   return (
@@ -223,13 +237,8 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
         )}
       </span>
       <span className='text-muted-foreground/60 px-0.5 tabular-nums'>
-        {t('End-to-end avg')}: {averageTpsLabel}
+        {tpsLabel}
       </span>
-      {props.isStream && (
-        <span className='text-muted-foreground/60 px-0.5 tabular-nums'>
-          {t('After first SSE event (est.)')}: {postFirstTpsLabel}
-        </span>
-      )}
     </div>
   )
 }
