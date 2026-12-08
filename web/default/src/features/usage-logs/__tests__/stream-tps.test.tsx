@@ -49,15 +49,31 @@ function renderSpeed(props: ComponentProps<typeof StreamTpsCell>): string {
   )
 }
 
-test('streaming speed excludes the first packet wait before rounding', () => {
-  assert.match(renderSpeed(stream), />42 t\/s</)
+test('streaming speed separates end-to-end average from post-first estimate', () => {
+  const html = renderSpeed(stream)
+  assert.match(html, /End-to-end avg: 8 t\/s/)
+  assert.match(html, /After first SSE event \(est\.\): 42 t\/s/)
 })
 
-test('non-streaming speed still uses the full duration', () => {
-  assert.match(renderSpeed({ ...stream, isStream: false }), />8 t\/s</)
+test('non-streaming speed uses the full duration average only', () => {
+  const html = renderSpeed({ ...stream, isStream: false })
+  assert.match(html, /End-to-end avg: 8 t\/s/)
+  assert.doesNotMatch(html, /After first SSE event/)
 })
 
-test('streaming speed is unavailable without valid timing or output', () => {
+test('481-token response reports its end-to-end average separately from its burst estimate', () => {
+  const html = renderSpeed({
+    isStream: true,
+    useTimeSec: 53,
+    useTimeMs: 53187,
+    completionTokens: 481,
+    frtMs: 53091,
+  })
+  assert.match(html, /End-to-end avg: 9 t\/s/)
+  assert.match(html, /After first SSE event \(est\.\): 5010 t\/s/)
+})
+
+test('post-first estimate is unavailable without valid timing or output', () => {
   for (const props of [
     { ...stream, frtMs: undefined },
     { ...stream, frtMs: -1000 },
@@ -65,11 +81,11 @@ test('streaming speed is unavailable without valid timing or output', () => {
     { ...stream, frtMs: 33000 },
     { ...stream, completionTokens: 0 },
   ]) {
-    assert.match(renderSpeed(props), />—</)
+    assert.match(renderSpeed(props), /After first SSE event \(est\.\): —/)
   }
 })
 
-test('millisecond duration fixes short streams while preserving legacy seconds', () => {
+test('millisecond duration fixes averages while preserving legacy-second fallback', () => {
   const precise = {
     ...stream,
     useTimeSec: 15,
@@ -77,14 +93,20 @@ test('millisecond duration fixes short streams while preserving legacy seconds',
     frtMs: 15350,
     completionTokens: 152,
   }
-  assert.match(renderSpeed(precise), />338 t\/s</)
-  assert.match(renderSpeed({ ...precise, isStream: false }), />10 t\/s</)
+  const html = renderSpeed(precise)
+  assert.match(html, /End-to-end avg: 10 t\/s/)
+  assert.match(html, /After first SSE event \(est\.\): 338 t\/s/)
+  assert.match(
+    renderSpeed({ ...precise, isStream: false }),
+    /End-to-end avg: 10 t\/s/
+  )
   const timing = renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
       <TimingMetricsCell {...precise} />
     </I18nextProvider>
   )
-  assert.match(timing, />15.8s</)
+  assert.match(timing, /First SSE event/)
+  assert.match(timing, />15\.8s</)
   assert.equal(getLogDurationSeconds(15, 15800), 15.8)
   assert.equal(getLogDurationSeconds(15, 0), 0)
   for (const invalid of [
@@ -97,6 +119,12 @@ test('millisecond duration fixes short streams while preserving legacy seconds',
   ]) {
     assert.equal(getLogDurationSeconds(15, invalid), 15)
   }
-  assert.match(renderSpeed({ ...precise, useTimeMs: undefined }), />—</)
-  assert.match(renderSpeed({ ...precise, useTimeMs: 15350 }), />—</)
+  assert.match(
+    renderSpeed({ ...precise, useTimeMs: undefined }),
+    /End-to-end avg: 10 t\/s/
+  )
+  assert.match(
+    renderSpeed({ ...precise, useTimeMs: undefined }),
+    /After first SSE event \(est\.\): —/
+  )
 })

@@ -100,7 +100,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             />
           )}
           <span className='text-muted-foreground shrink-0'>
-            {t('First token')}
+            {t('First SSE event')}
           </span>
           <span className={cn('tabular-nums', textColorMap[firstTokenVariant])}>
             {firstTokenLabel}
@@ -162,22 +162,26 @@ interface StreamTpsCellProps {
   className?: string
 }
 
-/** Display output speed, excluding the first packet wait for streams. */
+/** Display end-to-end average speed and a post-first-event estimate for streams. */
 export function StreamTpsCell(props: StreamTpsCellProps) {
   const { t } = useTranslation()
   const showStreamError =
     props.isStream && props.streamStatus && props.streamStatus.status !== 'ok'
-  let durationSec = getLogDurationSeconds(props.useTimeSec, props.useTimeMs)
-  if (props.isStream) {
-    const frtMs = props.frtMs ?? 0
-    durationSec =
-      Number.isFinite(frtMs) && frtMs > 0
-        ? (durationSec * 1000 - frtMs) / 1000
-        : 0
-  }
-  const tpsLabel =
+  const durationSec = getLogDurationSeconds(props.useTimeSec, props.useTimeMs)
+  const averageTpsLabel =
     durationSec > 0 && props.completionTokens > 0
       ? `${Math.round(props.completionTokens / durationSec)} t/s`
+      : '—'
+  let postFirstDurationSec = 0
+  if (props.isStream) {
+    const frtMs = props.frtMs ?? 0
+    if (Number.isFinite(frtMs) && frtMs > 0) {
+      postFirstDurationSec = (durationSec * 1000 - frtMs) / 1000
+    }
+  }
+  const postFirstTpsLabel =
+    postFirstDurationSec > 0 && props.completionTokens > 0
+      ? `${Math.round(props.completionTokens / postFirstDurationSec)} t/s`
       : '—'
   const streamLabel = props.isStream ? t('Stream') : t('Non-stream')
 
@@ -219,8 +223,13 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
         )}
       </span>
       <span className='text-muted-foreground/60 px-0.5 tabular-nums'>
-        {tpsLabel}
+        {t('End-to-end avg')}: {averageTpsLabel}
       </span>
+      {props.isStream && (
+        <span className='text-muted-foreground/60 px-0.5 tabular-nums'>
+          {t('After first SSE event (est.)')}: {postFirstTpsLabel}
+        </span>
+      )}
     </div>
   )
 }
