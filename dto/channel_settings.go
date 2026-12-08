@@ -348,6 +348,7 @@ type TemporaryAutoDisableInfo struct {
 }
 
 type ChannelOtherSettings struct {
+	HistoryTurnLimit                      int                          `json:"history_turn_limit,omitempty"`
 	ContextTruncation                     *ContextTruncationPolicy     `json:"context_truncation,omitempty"`
 	CacheUsageSimulation                  *CacheUsageSimulationPolicy  `json:"cache_usage_simulation,omitempty"`
 	AzureResponsesVersion                 string                       `json:"azure_responses_version,omitempty"`
@@ -834,5 +835,8 @@ func validateAdvancedCustomRouteAuth(index int, auth *AdvancedCustomRouteAuth) e
 
 // ValidateInputPolicies checks channel-only policy scope and raw JSON shape.
 func (s ChannelOtherSettings) ValidateInputPolicies(raw string) error {
+	if err := kitdto.ValidateHistoryTurnLimit(s.HistoryTurnLimit, raw); err != nil {
+		return err
+	}
 	return validateChannelInputPolicies(s, raw)
 }

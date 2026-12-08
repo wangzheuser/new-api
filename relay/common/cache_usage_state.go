@@ -49,6 +49,7 @@ type CacheUsageContext struct {
 // InitInputPolicyState resets only attempt state; the request's independent samples survive retry.
 func (info *RelayInfo) InitInputPolicyState() {
 	info.ContextTruncation = nil
+	info.HistoryTurnLimit = nil
 	info.ValidateInputPolicyBody = nil
 	info.CacheUsageSimulation = nil
 	channelPolicy := info.ChannelOtherSettings.CacheUsageSimulation

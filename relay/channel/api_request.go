@@ -320,6 +320,17 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 }
 
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
+	fullRequestURL, err := a.GetRequestURL(info)
+	if err != nil {
+		return nil, fmt.Errorf("get request url failed: %w", err)
+	}
+	historyConfigured := info != nil && info.ChannelOtherSettings.HistoryTurnLimit > 0
+	if historyConfigured {
+		if reason := info.HistoryTurnLimitSkipReason(fullRequestURL); reason != "" {
+			info.HistoryTurnLimit = &common.HistoryTurnLimitAudit{Limit: info.ChannelOtherSettings.HistoryTurnLimit, Reason: reason}
+			historyConfigured = false
+		}
+	}
 	var cacheBody []byte
 	cacheEnabled := info != nil && info.CacheUsageSimulation != nil && info.CacheUsageSimulation.Reason == ""
 	if cacheEnabled {
@@ -338,10 +349,16 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		info.CacheUsageSimulation.Reason = "cache_context_too_large"
 		cacheEnabled = false
 	}
-	if info != nil && (info.ValidateInputPolicyBody != nil || cacheEnabled) {
+	if info != nil && (info.ValidateInputPolicyBody != nil || cacheEnabled || historyConfigured) {
 		body, err := io.ReadAll(requestBody)
 		if err != nil {
 			return nil, err
+		}
+		if historyConfigured {
+			body = info.ApplyHistoryTurnLimit(body, fullRequestURL)
+		}
+		if info.HistoryTurnLimit != nil && info.HistoryTurnLimit.Reason == "trimmed" {
+			info.UpstreamRequestBodySize = int64(len(body))
 		}
 		if info.ValidateInputPolicyBody != nil {
 			if err = info.ValidateInputPolicyBody(body); err != nil {
@@ -352,10 +369,6 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		requestBody = bytes.NewReader(body)
 	}
 
-	fullRequestURL, err := a.GetRequestURL(info)
-	if err != nil {
-		return nil, fmt.Errorf("get request url failed: %w", err)
-	}
 	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
 	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {

@@ -156,6 +156,7 @@ type ChannelTestHTTP struct {
 
 type RelayInfo struct {
 	ContextTruncation        *ContextTruncationState
+	HistoryTurnLimit         *HistoryTurnLimitAudit
 	CacheUsageSimulation     *CacheUsageState
 	CacheUsageSamples        *[2]int
 	TokenId                  int

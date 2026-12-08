@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -1207,6 +1208,9 @@ func SearchTags(keyword string, group string, model string, idSort bool) ([]*str
 func (channel *Channel) ValidateSettings() error {
 	channelParams := &dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {
+		if gjson.Get(*channel.Setting, "history_turn_limit").Exists() {
+			return fmt.Errorf("history_turn_limit must be configured in channel settings")
+		}
 		if len(*channel.Setting) > dto.MaxChannelSettingBytes {
 			return fmt.Errorf("channel settings cannot exceed 64 KiB")
 		}

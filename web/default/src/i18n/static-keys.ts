@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'History turn limit must be an integer between 0 and 10000',
   // Backend permission catalog and security verification errors.
   'Audit Logs',
   "View other accounts' audit logs",

@@ -375,6 +375,15 @@ export const channelFormSchema = z
     model_input_modalities: modelInputModalitiesSchema.optional(),
     model_context_fallbacks: z.string().optional(),
     protocol_policy: z.string().optional(),
+    // Channel history limit (stored in settings JSON)
+    history_turn_limit: z
+      .number({
+        error: 'History turn limit must be an integer between 0 and 10000',
+      })
+      .int('History turn limit must be an integer between 0 and 10000')
+      .min(0, 'History turn limit must be an integer between 0 and 10000')
+      .max(10000, 'History turn limit must be an integer between 0 and 10000')
+      .optional(),
     // Type-specific settings (stored in settings JSON)
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
     vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
@@ -713,6 +722,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   model_input_modalities: {},
   model_context_fallbacks: '',
   protocol_policy: '',
+  history_turn_limit: 0,
   // Type-specific settings
   is_enterprise_account: false,
   vertex_key_type: 'json',
@@ -828,6 +838,7 @@ export function transformChannelToFormDefaults(
   }
 
   // Parse type-specific settings from settings field
+  let historyTurnLimit = 0
   let vertexKeyType: 'json' | 'api_key' = 'json'
   let azureResponsesVersion = ''
   let isEnterpriseAccount = false
@@ -858,6 +869,7 @@ export function transformChannelToFormDefaults(
   if (channel.settings) {
     try {
       const parsed = JSON.parse(channel.settings)
+      historyTurnLimit = parsed.history_turn_limit ?? 0
       vertexKeyType = parsed.vertex_key_type || 'json'
       azureResponsesVersion = parsed.azure_responses_version || ''
       isEnterpriseAccount = parsed.openrouter_enterprise === true
@@ -965,6 +977,7 @@ export function transformChannelToFormDefaults(
     key_mode: 'append', // Default to append mode for editing multi-key channels
     // Channel extra settings
     ...extraSettings,
+    history_turn_limit: historyTurnLimit,
     // Type-specific settings
     is_enterprise_account: isEnterpriseAccount,
     vertex_key_type: vertexKeyType,
@@ -1052,6 +1065,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
       console.error('Failed to parse existing settings:', error)
     }
   }
+
+  settingsObj.history_turn_limit = formData.history_turn_limit ?? 0
 
   if (formData.auto_disable_use_global) {
     delete settingsObj.auto_disable_override

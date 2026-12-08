@@ -45,6 +45,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'advanced_custom',
   'force_format',
   'thinking_to_content',
+  'history_turn_limit',
   'pass_through_body_enabled',
   'proxy',
   'allow_service_tier',

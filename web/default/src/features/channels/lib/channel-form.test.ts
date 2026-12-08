@@ -28,6 +28,7 @@ import {
   transformFormDataToNativeProbeDraft,
   transformFormDataToUpdatePayload,
 } from './channel-form'
+import { hasAdvancedSettingsErrors } from './channel-form-errors'
 
 /**
  * Build the minimum complete channel fixture required by the form transformer.
@@ -518,6 +519,109 @@ describe('channel model input modality persistence', () => {
     assert.equal(updateDraft.channel_id, 42)
     assert.equal(Object.hasOwn(updateDraft.channel, 'key'), false)
     assert.equal(updateDraft.channel.base_url, 'https://draft.example.com')
+  })
+})
+
+describe('channel history turn limit', () => {
+  test('new and legacy channels default to disabled and save an explicit zero', () => {
+    const channel = createChannel({})
+    const values = transformChannelToFormDefaults(channel)
+    assert.equal(CHANNEL_FORM_DEFAULT_VALUES.history_turn_limit, 0)
+    assert.equal(values.history_turn_limit, 0)
+    for (const payload of [
+      transformFormDataToCreatePayload(values).channel,
+      transformFormDataToUpdatePayload(values, channel.id),
+    ]) {
+      assert.equal(JSON.parse(String(payload.settings)).history_turn_limit, 0)
+      assert.equal(
+        Object.hasOwn(
+          JSON.parse(String(payload.setting)),
+          'history_turn_limit'
+        ),
+        false
+      )
+    }
+  })
+
+  test('create and update retain the channel limit and unrelated settings across reloads', () => {
+    const channel = createChannel({ system_prompt: 'keep prompt' })
+    channel.settings = JSON.stringify({
+      history_turn_limit: 95,
+      context_truncation: { enabled: true, max_input_tokens: 12000 },
+      custom_setting: { keep: true },
+    })
+    const values = transformChannelToFormDefaults(channel)
+    assert.equal(values.history_turn_limit, 95)
+    for (const payload of [
+      transformFormDataToCreatePayload(values).channel,
+      transformFormDataToUpdatePayload(values, channel.id),
+    ]) {
+      assert.deepEqual(JSON.parse(String(payload.settings)).custom_setting, {
+        keep: true,
+      })
+      assert.deepEqual(
+        JSON.parse(String(payload.settings)).context_truncation,
+        {
+          enabled: true,
+          max_input_tokens: 12000,
+        }
+      )
+      assert.equal(
+        JSON.parse(String(payload.setting)).system_prompt,
+        'keep prompt'
+      )
+      assert.equal(
+        transformChannelToFormDefaults({ ...channel, ...payload })
+          .history_turn_limit,
+        95
+      )
+    }
+    const disabled = transformFormDataToUpdatePayload(
+      { ...values, history_turn_limit: 0 },
+      channel.id
+    )
+    assert.equal(JSON.parse(String(disabled.settings)).history_turn_limit, 0)
+  })
+
+  test('accepts only integers from zero through ten thousand and locates invalid input in advanced settings', () => {
+    for (const history_turn_limit of [0, 95, 10000]) {
+      const result = channelFormSchema.safeParse({
+        ...CHANNEL_FORM_DEFAULT_VALUES,
+        name: 'History channel',
+        key: 'key',
+        models: 'model',
+        history_turn_limit,
+      })
+      assert.equal(result.success, true)
+    }
+    for (const history_turn_limit of [
+      -1,
+      1.5,
+      10001,
+      Number.NaN,
+      Infinity,
+      '95',
+    ]) {
+      const result = channelFormSchema.safeParse({
+        ...CHANNEL_FORM_DEFAULT_VALUES,
+        name: 'History channel',
+        key: 'key',
+        models: 'model',
+        history_turn_limit,
+      })
+      assert.equal(result.success, false)
+      if (!result.success) {
+        assert.ok(
+          result.error.issues.some(
+            (issue) => issue.path[0] === 'history_turn_limit'
+          )
+        )
+      }
+    }
+    assert.equal(
+      hasAdvancedSettingsErrors({ history_turn_limit: { type: 'manual' } }),
+      true
+    )
   })
 })
 

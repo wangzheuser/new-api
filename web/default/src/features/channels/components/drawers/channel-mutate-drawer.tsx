@@ -303,6 +303,7 @@ const SENSITIVE_FORM_FIELDS = [
   'azure_responses_version',
   'force_format',
   'thinking_to_content',
+  'history_turn_limit',
   'proxy',
   'pass_through_body_enabled',
   'system_prompt',
@@ -366,6 +367,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.proxy?.trim() ||
     values.force_format ||
     values.thinking_to_content ||
+    values.history_turn_limit ||
     values.pass_through_body_enabled ||
     values.protocol_policy?.trim() ||
     values.claude_beta_query ||
@@ -870,6 +872,7 @@ export function ChannelMutateDrawer({
   const currentHeaderOverride = form.watch('header_override')
   const currentForceFormat = form.watch('force_format')
   const currentThinkingToContent = form.watch('thinking_to_content')
+  const currentHistoryTurnLimit = form.watch('history_turn_limit')
   const currentPassThroughBodyEnabled = form.watch('pass_through_body_enabled')
   const currentDisableTaskPollingSleep = form.watch(
     'disable_task_polling_sleep'
@@ -1210,6 +1213,7 @@ export function ChannelMutateDrawer({
     parseSettingsRecord(currentSettings).cache_usage_simulation ||
     currentForceFormat ||
     currentThinkingToContent ||
+    currentHistoryTurnLimit ||
     currentPassThroughBodyEnabled ||
     currentDisableTaskPollingSleep ||
     currentProxy?.trim()
@@ -5058,6 +5062,39 @@ export function ChannelMutateDrawer({
                             disabled={sensitiveLocked}
                             className='space-y-4 disabled:opacity-60'
                           >
+                            <FormField
+                              control={form.control}
+                              name='history_turn_limit'
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel>
+                                    {t('History turn limit')}
+                                  </FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      type='number'
+                                      min={0}
+                                      max={10000}
+                                      step={1}
+                                      disabled={sensitiveLocked || isSubmitting}
+                                      {...field}
+                                      value={field.value ?? 0}
+                                      onChange={(event) =>
+                                        field.onChange(
+                                          Number(event.target.value)
+                                        )
+                                      }
+                                    />
+                                  </FormControl>
+                                  <FormDescription>
+                                    {t(
+                                      'Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.'
+                                    )}
+                                  </FormDescription>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
                             <div className='divide-border space-y-0 divide-y border-y'>
                               {currentType === 1 && (
                                 <FormField

@@ -709,6 +709,13 @@ func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, 
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 	}
+	if info.ChannelOtherSettings.HistoryTurnLimit > 0 {
+		target, err := adaptor.GetRequestURL(info)
+		if err != nil {
+			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+		jsonData = info.ApplyHistoryTurnLimit(jsonData, target)
+	}
 	if info.ValidateInputPolicyBody != nil {
 		if err := info.ValidateInputPolicyBody(jsonData); err != nil {
 			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

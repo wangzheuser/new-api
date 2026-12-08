@@ -178,6 +178,7 @@ const (
 )
 
 type ChannelOtherSettings struct {
+	HistoryTurnLimit                      int                         `json:"history_turn_limit,omitempty"`
 	ContextTruncation                     *ContextTruncationPolicy    `json:"context_truncation,omitempty"`
 	CacheUsageSimulation                  *CacheUsageSimulationPolicy `json:"cache_usage_simulation,omitempty"`
 	AzureResponsesVersion                 string                      `json:"azure_responses_version,omitempty"`

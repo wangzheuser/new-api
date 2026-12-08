@@ -291,9 +291,9 @@ func messageTools(m gjson.Result, field string) (calls, results []string) {
 		results = append(results, m.Get("tool_call_id").String())
 	}
 	switch m.Get("type").String() {
-	case "function_call":
+	case "function_call", "custom_tool_call":
 		calls = append(calls, m.Get("call_id").String())
-	case "function_call_output":
+	case "function_call_output", "custom_tool_call_output":
 		results = append(results, m.Get("call_id").String())
 	}
 	blocks := m.Get("content")

@@ -3,6 +3,7 @@ package dto
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -118,7 +119,24 @@ func SplitCacheUsage(total int, p CacheUsageSimulationPolicy, samples [2]int) (c
 	return
 }
 
+// ValidateHistoryTurnLimit also checks raw JSON so null and non-integer values never become zero.
+func ValidateHistoryTurnLimit(limit int, raw string) error {
+	if limit < 0 || limit > 10000 {
+		return fmt.Errorf("history_turn_limit must be an integer between 0 and 10000")
+	}
+	if v := gjson.Get(raw, "history_turn_limit"); v.Exists() {
+		n, err := strconv.Atoi(v.Raw)
+		if v.Type != gjson.Number || err != nil || n < 0 || n > 10000 {
+			return fmt.Errorf("history_turn_limit must be an integer between 0 and 10000")
+		}
+	}
+	return nil
+}
+
 func (s ChannelOtherSettings) ValidateInputPolicies(raw string) error {
+	if err := ValidateHistoryTurnLimit(s.HistoryTurnLimit, raw); err != nil {
+		return err
+	}
 	for _, key := range []string{"context_truncation", "cache_usage_simulation"} {
 		v := gjson.Get(raw, key)
 		if v.Exists() && !v.IsObject() {
