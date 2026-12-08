@@ -252,11 +252,8 @@ clean-dist。该入口既不创建发布制品，也不提交、推送或部署�
 全量旧资源使用本地文件和 SHA 校验，不通过 HTTP 批量请求，避免触发
 `GlobalWebRateLimit`。HTTP 只验证入口资源和少量代表性旧资源。
 
-此外使用真实浏览器访问候选首页、登录页和至少一个懒加载深层路由，确认没有
-`pageerror`、错误级控制台日志、静态资源失败或 ErrorBoundary 页面。提交级 Go、前端、
-订阅、日志等业务回归在本地自动化测试中完成，不在生产候选重复运行。
-切流前对本次改动做专项验收；本次全局提示词编辑在隔离的本地环境验证预填、取消、重名、
-移除编辑中条目和保存后重新加载，候选浏览器只做只读渲染检查，不修改共享生产配置。
+提交级 Go、前端、订阅、日志等业务回归及本次改动的专项验收在隔离的本地环境完成，
+不在生产候选重复运行，也不修改共享生产配置。
 对计划使用的真实业务探测，应先在旧版与候选的应用网络地址
 使用同一账户、模型、协议及请求条件对照；有超时、格式错误或结算异常时先归因，不将
 未解释的异常留到切流后再作为“未发现新增问题”的证据。
@@ -279,8 +276,7 @@ CONFIRM_CUTOVER=<release-id> ./release-remote.sh cutover --execute
 - 两个槽位的容器 ID、网络成员和地址均未因切流改变；
 - 新请求指向目标物理槽位，旧槽位保持运行和网络连接；
 - Nginx 内部和公网均返回目标版本；
-- Nginx 配置哈希未变；
-- 真实公网浏览器门禁通过。
+- Nginx 配置哈希未变。
 
 旧网关 worker 保留已有 SSE/WebSocket 连接；观察结束后还必须确认旧 worker 已排空，才能停止
 旧槽位。`DRAIN_TIMEOUT_SECONDS` 默认 60 秒，超时保留旧槽位，稍后重试 finalize；不强制中断长请求。
@@ -365,8 +361,8 @@ Bonferroni 校正的双侧 Wilson 比例区间，仅当前窗口上界低于基�
 覆盖不足继续展示，整个窗口无可比分组归为待判定；自动收尾仍只接受 passed。
 
 观察结论与发布处置分离：`observation.result` 只记录 `passed`、`failed` 或
-`inconclusive`，不得被人工改写。完整观察窗口结束后，如果候选健康、版本、账务、协议、
-浏览器和 HTTP 硬门禁全部通过，但自然流量仍不足以完成统计比较，发布负责人可以显式接受
+`inconclusive`，不得被人工改写。完整观察窗口结束后，如果候选健康、版本、账务、协议和
+HTTP 硬门禁全部通过，但自然流量仍不足以完成统计比较，发布负责人可以显式接受
 证据不足并完成收尾：
 
 ```bash
@@ -377,9 +373,7 @@ ACCEPT_REASON="低流量但健康和硬门禁均通过" \
 ```
 
 该路径只允许 `inconclusive`，禁止接受确定性 `failed`；要求理由非空且不超过 256 个字符。
-脚本还复核本次候选门禁、`bounded.result` 为 `hold`、公网浏览器完成标记 `public-browser.exit=0`
-且无 `.pending` 文件、协议待判定，以及未归因 HTTP 5xx 为零。执行端须在真实公网浏览器
-验证成功后先上传非空的 `public-browser.exit.pending`，再原子改名为 `public-browser.exit`。
+脚本还复核本次候选门禁、`bounded.result` 为 `hold`、协议待判定，以及未归因 HTTP 5xx 为零。
 主动探测失败也要单独审查并记录，不因样本被排除于自然业务比较之外而自动放行。
 它写入独立的 `state/decision.result` 和 `state/final.result`，保留原始观察结论，
 并在状态查询中显示 `release_decision=accepted_inconclusive`。`--dry-run` 会执行同样的
@@ -415,7 +409,7 @@ CONFIRM_ROLLBACK=<release-id> ./release-remote.sh rollback --execute
 ## 11. 发布记录与恢复
 
 每次发布保留：提交 SHA、版本、工具链、镜像 ID、OCI revision、各归档 SHA、备份目录、
-阶段结果、槽位身份、网关事务、浏览器门禁、观察区间、旧槽位状态和回滚命令。所有记录脱敏。
+阶段结果、槽位身份、网关事务、观察区间、旧槽位状态和回滚命令。所有记录脱敏。
 
 网关切流的 `active/transaction.json` 记录 prepared/switched/restored/restore_failed。
 中断后先运行 `doctor`；prepared 或磁盘/响应归属不一致时停止后续发布和清理，执行：
@@ -444,11 +438,8 @@ Chat/Responses各流式与非流式四项真实探测均有非空输出、完成
 缺失文件、旧槽位探测、重复请求、部分结算、错误或覆盖不全均不接受。
 
 通过后记录 `observation=passed evidence_mode=verified_low_traffic`，原业务统计仍保留
-inconclusive/not_observed，不能宣称自然流量成功率无回归。健康、版本、账务、授权、浏览器、
+inconclusive/not_observed，不能宣称自然流量成功率无回归。健康、版本、账务、授权、
 至少十分钟真实观察和回滚资产要求不变；没有基线时不允许任何HTTP5xx。
-
-执行端上传浏览器完成标记时先写 `public-browser.exit.pending`，成功后在服务器同目录
-原子rename为`public-browser.exit`；读取端只接受非空完整标记，避免SFTP创建空文件的竞争。
 
 ### 固定门禁、专项验收与 AI 审查（2026-09-08）
 

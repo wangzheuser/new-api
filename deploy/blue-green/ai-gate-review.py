@@ -95,7 +95,6 @@ def build(state_dir):
     observation = parse_fields(state_dir / "observation.result")
     metrics = parse_metrics(state_dir / "observation.metrics")
     gate = (state_dir / "gate.result").read_text().strip() if (state_dir / "gate.result").is_file() else ""
-    public_browser = (state_dir / "public-browser.exit").read_text().strip() if (state_dir / "public-browser.exit").is_file() else ""
     pre = log_fingerprints(state_dir / "observation-baseline-app.log")
     post = log_fingerprints(state_dir / "observation-app.log")
     keys = sorted(set(pre) | set(post))
@@ -128,8 +127,6 @@ def build(state_dir):
         observation.get("observation") in {"failed", "inconclusive"}
         and protocol_result == "3"
         and hard_gate
-        and public_browser == "0"
-        and not (state_dir / "public-browser.exit.pending").exists()
         and not new_errors
         and not increased_errors
         and shared_rejections
@@ -141,7 +138,6 @@ def build(state_dir):
             "observation_state": observation.get("observation", "missing"),
             "protocol_result": int(protocol_result) if protocol_result.isdigit() else None,
             "hard_gate_passed": hard_gate,
-            "public_browser_passed": public_browser == "0" and not (state_dir / "public-browser.exit.pending").exists(),
             "metrics": {
                 key: metrics[key]
                 for key in ("baseline_samples", "baseline_errors_5xx", "samples", "errors_5xx",

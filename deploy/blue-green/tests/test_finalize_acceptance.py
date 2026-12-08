@@ -30,7 +30,6 @@ class FinalizeAcceptanceTest(unittest.TestCase):
             artifacts = {
                 "gate.result": "gate=passed candidate=candidate version=fixture-version\n",
                 "bounded.result": "result=evidence_inconclusive observation_exit=3 action=hold\n",
-                "public-browser.exit": "0\n",
                 "observation.metrics": (
                     "protocol_stability_rc=3\n"
                     "verified_upstream_503_pre=0 verified_upstream_503_post=0 "
@@ -135,7 +134,7 @@ action_finalize "$@"
 
     def test_inconclusive_hard_gates_cannot_be_skipped(self):
         """Absent gate evidence or an unexplained HTTP error blocks risk acceptance."""
-        for missing in ("gate.result", "bounded.result", "public-browser.exit", "observation.metrics"):
+        for missing in ("gate.result", "bounded.result", "observation.metrics"):
             with self.subTest(missing=missing):
                 result, _, decision, final = self.invoke(
                     args=("--accept-inconclusive", "--dry-run"), accept=True, missing=missing

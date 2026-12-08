@@ -27,7 +27,6 @@ class AiGateReviewTest(unittest.TestCase):
             )
             (root / "gate.result").write_text("gate=passed candidate=candidate version=v\n")
             (root / "bounded.result").write_text("result=evidence_inconclusive observation_exit=3 action=hold\n")
-            (root / "public-browser.exit").write_text("0\n")
             baseline = (
                 "[ERR] | req1 | user 1 | No available channel for model x under group g (distributor)\n"
                 "[GIN] | t | req1 | 503 | 1ms | ip | POST /v1/messages\n"

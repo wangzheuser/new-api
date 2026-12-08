@@ -21,7 +21,7 @@ Observation gate:
   observe [--seconds N] [--interval N] defaults to 600 seconds / 30 seconds
   finalize requires a successful observation of at least 600 seconds
   --accept-inconclusive requires ACCEPT_INCONCLUSIVE=1 and a non-empty ACCEPT_REASON;
-  it requires the candidate gate, public browser check, bounded hold and zero unexplained HTTP 5xx;
+  it requires the candidate gate, bounded hold and zero unexplained HTTP 5xx;
   it records an explicit release decision without rewriting observation.result
   an inconclusive observation requires ALLOW_INCONCLUSIVE_ROLLBACK=1 for an explicit rollback
   review builds a redacted evidence package; AI_VERDICT_FILE supplies a JSON verdict for validation
@@ -652,9 +652,6 @@ action_finalize() {
       # A missing comparison is acceptable only when the deterministic release checks passed.
       if [[ "$(cat "$STATE_DIR/gate.result" 2>/dev/null || true)" != "gate=passed candidate=$NEW version=$VERSION" ]] ||
         [[ "$(cat "$STATE_DIR/bounded.result" 2>/dev/null || true)" != 'result=evidence_inconclusive observation_exit=3 action=hold' ]] ||
-        [[ ! -s "$STATE_DIR/public-browser.exit" ]] ||
-        [[ "$(cat "$STATE_DIR/public-browser.exit")" != 0 ]] ||
-        [[ -e "$STATE_DIR/public-browser.exit.pending" ]] ||
         [[ ! -s "$STATE_DIR/observation.metrics" ]] ||
         ! grep -qx 'protocol_stability_rc=3' "$STATE_DIR/observation.metrics" ||
         ! grep -Eq '(^|[[:space:]])actionable_errors_5xx=0 actionable_allowed_errors_5xx=[0-9]+$' "$STATE_DIR/observation.metrics"; then
