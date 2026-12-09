@@ -245,12 +245,17 @@ func TestResponsesWSLeaseCancellationClosesSessionAndTarget(t *testing.T) {
 	clientURL := "ws" + strings.TrimPrefix(server.URL, "http")
 	client, _, err := websocket.DefaultDialer.Dial(clientURL, nil)
 	require.NoError(t, err)
+	downstreamPeer := <-accepted
+	upstreamPeer, _, err := websocket.DefaultDialer.Dial(clientURL, nil)
+	require.NoError(t, err)
 	target := <-accepted
 	require.NotNil(t, target)
 	t.Cleanup(func() {
 		cancelLease()
 		lease.Release()
 		_ = client.Close()
+		_ = downstreamPeer.Close()
+		_ = upstreamPeer.Close()
 		_ = target.Close()
 	})
 
@@ -265,9 +270,13 @@ func TestResponsesWSLeaseCancellationClosesSessionAndTarget(t *testing.T) {
 	require.False(t, acquired, "the session must retain the key slot after setup returns")
 	cancelLease()
 
-	client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, err = client.ReadMessage()
-	require.Error(t, err, "lease context cancellation must close both websocket endpoints")
+	// Downstream closure follows lease release; upstream closure alone precedes it.
+	require.NoError(t, downstreamPeer.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, _, err = downstreamPeer.ReadMessage()
+	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure), "expected downstream disconnect, got %v", err)
+	require.NoError(t, upstreamPeer.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, _, err = upstreamPeer.ReadMessage()
+	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure), "expected upstream disconnect, got %v", err)
 	assert.Error(t, session.ctx.Err())
 	assert.Nil(t, session.getTarget())
 	assert.Error(t, lease.Context().Err())
