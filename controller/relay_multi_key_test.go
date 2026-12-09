@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -46,6 +47,99 @@ func TestFirstAttemptRetainsMultiKeyMetadata(t *testing.T) {
 		action, _ := service.ClassifyMultiKeyFailure(selected, upstream)
 		assert.NotEqual(t, service.MultiKeyFailureNone, action)
 	}
+}
+
+func TestGetChannelSnapshotHonorsExcludedChannelIDs(t *testing.T) {
+	oldDB, oldAuto := model.DB, common.AutomaticDisableChannelEnabled
+	model.DB = nil
+	common.AutomaticDisableChannelEnabled = false
+	t.Cleanup(func() {
+		model.DB = oldDB
+		common.AutomaticDisableChannelEnabled = oldAuto
+	})
+
+	channel := newContextFallbackChannel("snapshot", "MODEL_X", dto.ChannelSettings{})
+	channel.Id = 75
+	c := setupContextFallbackGinContext(t, channel, "MODEL_X")
+	info := &relaycommon.RelayInfo{AttemptModelName: "MODEL_X"}
+	retry := &service.RetryParam{Ctx: c, ModelName: "MODEL_X"}
+	selected, apiErr := getChannel(c, info, retry)
+	require.Nil(t, apiErr)
+	require.NotNil(t, selected)
+	assert.Equal(t, channel.Id, selected.Id, "a selected snapshot remains usable without a database")
+
+	service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: channel.Id, Source: dto.PinSourceToken})
+	retry.ExcludedChannelIDs = map[int]struct{}{channel.Id: {}}
+	selected, apiErr = getChannel(c, info, retry)
+	assert.Nil(t, selected, "the snapshot must not bypass the request's excluded channels")
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeGetChannelFailed, apiErr.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(apiErr))
+}
+
+func TestGetChannelContextFallbackSameBusyStops(t *testing.T) {
+	db := setupContextFallbackTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}))
+	oldRedis, oldRedisEnabled := common.RDB, common.RedisEnabled
+	oldAuto := common.AutomaticDisableChannelEnabled
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	common.RDB = client
+	common.RedisEnabled = true
+	common.AutomaticDisableChannelEnabled = false
+	t.Cleanup(func() {
+		_ = client.Close()
+		common.RDB = oldRedis
+		common.RedisEnabled = oldRedisEnabled
+		common.AutomaticDisableChannelEnabled = oldAuto
+	})
+
+	source := newContextFallbackChannel("source", "MODEL_A,MODEL_B", dto.ChannelSettings{})
+	source.ChannelInfo.KeyConcurrencyLimit = 1
+	alternative := newContextFallbackChannel("alternative", "MODEL_B", dto.ChannelSettings{})
+	require.NoError(t, db.Create(source).Error)
+	require.NoError(t, db.Create(alternative).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "MODEL_B", ChannelId: alternative.Id, Enabled: true}).Error)
+	c := setupContextFallbackGinContext(t, source, "MODEL_A")
+	t.Cleanup(func() { service.ReleaseChannelKeyConcurrencyLease(c) })
+	info := &relaycommon.RelayInfo{
+		AttemptModelName: "MODEL_B",
+		UsingGroup:       "default",
+		ContextFallback: &relaycommon.ContextFallbackDecision{
+			Applied:         true,
+			RouteMode:       dto.ContextFallbackModeSame,
+			SourceModel:     "MODEL_A",
+			FallbackModel:   "MODEL_B",
+			SourceChannelID: source.Id,
+			TargetChannelID: source.Id,
+		},
+	}
+	retry := &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "MODEL_B", RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
+	selected, apiErr := getChannel(c, info, retry)
+	require.Nil(t, apiErr, "a same-channel fallback can reuse its active key lease")
+	require.NotNil(t, selected)
+	assert.Equal(t, source.Id, selected.Id)
+
+	service.ReleaseChannelKeyConcurrencyLease(c)
+	held, acquired, err := service.AcquireChannelKeyConcurrency(context.Background(), source.Id, source.Key, 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(held.Release)
+
+	requestContext, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+	defer cancel()
+	c.Request = c.Request.WithContext(requestContext)
+
+	selected, apiErr = getChannel(c, info, retry)
+
+	assert.NoError(t, requestContext.Err(), "busy routing must terminate before request cancellation")
+	assert.Nil(t, selected, "same-channel fallback must not select another available channel")
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+	assert.Equal(t, types.ErrorCode(service.ErrorCodeChannelKeyConcurrencyBusy), apiErr.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	assert.Equal(t, "1", c.Writer.Header().Get("Retry-After"))
+	assert.Equal(t, source.Id, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
 }
 
 // TestMultiKeyRelayHTTP exercises first-attempt isolation through the actual HTTP relay.

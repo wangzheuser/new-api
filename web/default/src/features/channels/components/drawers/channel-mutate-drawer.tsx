@@ -1113,6 +1113,7 @@ export function ChannelMutateDrawer({
   )
   const credentialsHaveErrors = Boolean(
     formErrors.key ||
+    formErrors.key_concurrency_limit ||
     formErrors.base_url ||
     formErrors.other ||
     formErrors.multi_key_mode ||
@@ -3211,6 +3212,37 @@ export function ChannelMutateDrawer({
                             )}
 
                             <ChannelAuthSection>
+                              <FormField
+                                control={form.control}
+                                name='key_concurrency_limit'
+                                render={({ field }) => (
+                                  <FormItem>
+                                    <FormLabel>
+                                      {t('Per-Key concurrency limit')}
+                                    </FormLabel>
+                                    <FormControl>
+                                      <Input
+                                        {...field}
+                                        type='number'
+                                        min={0}
+                                        max={1_000_000}
+                                        step={1}
+                                        onChange={(event) =>
+                                          field.onChange(
+                                            Number(event.target.value)
+                                          )
+                                        }
+                                      />
+                                    </FormControl>
+                                    <FormDescription>
+                                      {t(
+                                        'Maximum concurrent requests per Key in this channel. 0 means unlimited; requires Redis. Each Key is counted separately, and identical Keys in different channels are counted independently.'
+                                      )}
+                                    </FormDescription>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
                               {(!isEditing ||
                                 (!isMultiKeyChannel &&
                                   supportsMultiKeyAddMode)) && (

@@ -177,25 +177,35 @@ func Distribute() func(c *gin.Context) {
 			_, pinned, _ := constraints.ResolvedPin()
 			failedChannel := channel
 			imageRouting := constraints.ImageInputModel != ""
-			if setupErr.GetErrorCode() == types.ErrorCodeChannelNoAvailableKey && failedChannel != nil && !pinned &&
-				!service.ShouldSkipRetryAfterChannelAffinityFailure(c) && (imageRouting || retryParam.GetRetry() < common.RetryTimes) {
+			busy := service.ChannelKeyConcurrencyBusy(c)
+			canReselect := busy || setupErr.GetErrorCode() == types.ErrorCodeChannelNoAvailableKey
+			if canReselect && failedChannel != nil && !pinned &&
+				!service.ShouldSkipRetryAfterChannelAffinityFailure(c) && (busy || imageRouting || retryParam.GetRetry() < common.RetryTimes) {
 				retryParam.ExcludedChannelIDs[failedChannel.Id] = struct{}{}
-				if !imageRouting {
+				if !busy && !imageRouting {
 					retryParam.IncreaseRetry()
 				}
 				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, retryParam)
-				if selectErr == nil {
+				if selectErr == nil && channel != nil {
 					continue
+				}
+				if busy {
+					setupErr = service.ChannelKeyConcurrencyBusyError(c)
 				}
 			}
 			recordDistributorSetupError(c, failedChannel, setupErr)
+			status, code := http.StatusServiceUnavailable, types.ErrorCodeModelNotFound
+			if service.ChannelKeyConcurrencyBusy(c) {
+				status, code = http.StatusServiceUnavailable, service.ErrorCodeChannelKeyConcurrencyBusy
+			}
 			if relayFormat != "" && constraints.ImageInputModel != "" {
-				abortWithRelayHTTPError(c, relayFormat, http.StatusServiceUnavailable, types.ErrorCodeModelNotFound, setupErr.MaskSensitiveError())
+				abortWithRelayHTTPError(c, relayFormat, status, code, setupErr.MaskSensitiveError())
 			} else {
-				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, setupErr.Error(), types.ErrorCodeModelNotFound)
+				abortWithOpenAiMessage(c, status, setupErr.Error(), code)
 			}
 			return
 		}
+		defer service.ReleaseChannelKeyConcurrencyLease(c)
 		c.Next()
 		upstreamSucceeded := common.GetContextKeyBool(c, constant.ContextKeyRelayUpstreamSucceeded)
 		clientStatus := 0
@@ -800,26 +810,9 @@ func setupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		return types.NewError(mappingErr, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelHealthModel, healthModel)
-	key := ""
-	index := 0
-	if keyIndex == nil {
-
-		selectedKey, selectedIndex, newAPIError := service.SelectChannelKeyForRequest(c, channel, healthModel, excludedFingerprints)
-		if newAPIError != nil {
-			return newAPIError
-		}
-		key = selectedKey
-		index = selectedIndex
-	} else {
-		if !channel.ChannelInfo.IsMultiKey {
-			return types.NewError(errors.New("key_index is only supported for multi-key channels"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
-		}
-		keys := channel.GetKeys()
-		if *keyIndex < 0 || *keyIndex >= len(keys) {
-			return types.NewError(fmt.Errorf("key_index %d is out of range", *keyIndex), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
-		}
-		key = keys[*keyIndex]
-		index = *keyIndex
+	key, index, newAPIError := service.SelectChannelKeyWithConcurrencyForRequest(c, channel, healthModel, keyIndex, excludedFingerprints)
+	if newAPIError != nil {
+		return newAPIError
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)

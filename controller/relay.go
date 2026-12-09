@@ -387,6 +387,9 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 				newAPIError = types.NewError(requestErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
 		}
+		if service.ChannelKeyConcurrencyLeaseLost(c) {
+			newAPIError = service.ChannelKeyConcurrencyBusyError(c)
+		}
 		if newAPIError == nil {
 			if observationKey != "" && relayInfo.ChannelRoutePlan != nil {
 				service.RecordProtocolObservation(observationKey, relayInfo.ChannelRoutePlan.UpstreamEndpointType, true)
@@ -521,7 +524,7 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			if allowFallback {
 				decision = service.PolicyDecision{Action: "retry", Reason: "protocol_endpoint_mismatch", Source: "routing"}
 			}
-		} else if !localBillingError {
+		} else if !localBillingError && !service.ChannelKeyConcurrencyBusy(c) {
 			usingKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
 			if _, real := newAPIError.GetUpstreamStatusCode(); real && channel.ChannelInfo.IsMultiKey {
 				retryParam.ExcludeChannelKey(channel.Id, usingKey)
@@ -924,6 +927,7 @@ func resolveConfiguredFinalRelayError(c *gin.Context, relayInfo *relaycommon.Rel
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {
+	var channel *model.Channel
 	modelName := info.GetAttemptModelName()
 	if modelName == "" {
 		modelName = retryParam.ModelName
@@ -941,6 +945,14 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		if imageErr := service.CheckChannelImageInput(c, channel, modelName); imageErr != nil {
 			return nil, imageErr
 		}
+		if channel.ChannelInfo.KeyConcurrencyLimit > 0 && !service.ChannelKeyConcurrencyLeaseActive(c) {
+			if setupErr := middleware.SetupContextForSelectedChannelWithKeyExclusions(c, channel, modelName, retryParam.ExcludedChannelKeys(channel.Id)); setupErr != nil {
+				if service.ChannelKeyConcurrencyBusy(c) {
+					return nil, service.ChannelKeyConcurrencyBusyError(c)
+				}
+				return nil, setupErr
+			}
+		}
 		service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
 		return channel, nil
 	}
@@ -950,24 +962,29 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		if !autoBan {
 			autoBanInt = 0
 		}
-		channel := &model.Channel{
+		channel = &model.Channel{
 			Id:      c.GetInt("channel_id"),
 			Type:    c.GetInt("channel_type"),
 			Name:    c.GetString("channel_name"),
 			AutoBan: &autoBanInt,
 		}
-		if snapshot, ok := common.GetContextKeyType[*model.Channel](c, constant.ContextKeyChannelSnapshot); ok && snapshot != nil && model.DB == nil {
-			if service.IsChannelRoutingBlocked(snapshot, modelName) {
-				return nil, types.NewError(errors.New("channel is temporarily disabled"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		if _, excluded := retryParam.ExcludedChannelIDs[channel.Id]; excluded {
+			channel = nil
+		}
+		if channel != nil {
+			if snapshot, ok := common.GetContextKeyType[*model.Channel](c, constant.ContextKeyChannelSnapshot); ok && snapshot != nil && model.DB == nil {
+				if service.IsChannelRoutingBlocked(snapshot, modelName) {
+					return nil, types.NewError(errors.New("channel is temporarily disabled"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+				}
+				if imageErr := service.CheckChannelImageInput(c, snapshot, modelName); imageErr != nil {
+					return nil, imageErr
+				}
+				service.RequestPolicy(c).BeginAttempt(snapshot, info.UsingGroup)
+				return snapshot, nil
 			}
-			if imageErr := service.CheckChannelImageInput(c, snapshot, modelName); imageErr != nil {
-				return nil, imageErr
-			}
-			service.RequestPolicy(c).BeginAttempt(snapshot, info.UsingGroup)
-			return snapshot, nil
 		}
 		// Reload the selected channel so health handling sees its settings and key state.
-		if channel.Id > 0 {
+		if channel != nil && channel.Id > 0 {
 			selected, loadErr := model.GetChannelById(channel.Id, true)
 			if loadErr != nil {
 				// The distributor snapshot is sufficient to finish the in-flight
@@ -992,19 +1009,31 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 				if imageErr := service.CheckChannelImageInput(c, selected, modelName); imageErr != nil {
 					return nil, imageErr
 				}
-				if selected.ChannelInfo.IsMultiKey && retryParam.GetRetry() > 0 {
+				if retryParam.GetRetry() > 0 && (selected.ChannelInfo.IsMultiKey || selected.ChannelInfo.KeyConcurrencyLimit > 0) {
 					if setupErr := middleware.SetupContextForSelectedChannelWithKeyExclusions(c, selected, modelName, retryParam.ExcludedChannelKeys(channel.Id)); setupErr != nil {
-						return nil, setupErr
+						_, pinned, _ := service.GetChannelConstraints(c).ResolvedPin()
+						if service.ChannelKeyConcurrencyBusy(c) && !pinned {
+							if retryParam.ExcludedChannelIDs == nil {
+								retryParam.ExcludedChannelIDs = make(map[int]struct{})
+							}
+							retryParam.ExcludedChannelIDs[selected.Id] = struct{}{}
+							channel = nil
+						} else {
+							return nil, setupErr
+						}
 					}
 				}
-				service.RequestPolicy(c).BeginAttempt(selected, info.UsingGroup)
-				return selected, nil
+				if channel != nil {
+					service.RequestPolicy(c).BeginAttempt(selected, info.UsingGroup)
+					return selected, nil
+				}
 			}
 		}
-		service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
-		return channel, nil
+		if channel != nil {
+			service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
+			return channel, nil
+		}
 	}
-	var channel *model.Channel
 	var selectGroup string
 	preferredChannelID := retryParam.PreferredChannelID
 	retryParam.PreferredChannelID = 0
@@ -1023,8 +1052,9 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		}
 		selectGroup = relayRetryGroup(info)
 	} else if preferredChannelID > 0 {
+		_, preferredExcluded := retryParam.ExcludedChannelIDs[preferredChannelID]
 		preferred, preferredErr := model.CacheGetChannel(preferredChannelID)
-		if preferredErr == nil && preferred != nil && !service.IsChannelRoutingBlocked(preferred, modelName) &&
+		if !preferredExcluded && preferredErr == nil && preferred != nil && !service.IsChannelRoutingBlocked(preferred, modelName) &&
 			service.CheckChannelImageInput(c, preferred, modelName) == nil {
 			channel = preferred
 			selectGroup = relayRetryGroup(info)
@@ -1035,12 +1065,18 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			var err error
 			channel, selectGroup, err = service.CacheGetRandomSatisfiedChannel(retryParam)
 			if err != nil {
+				if service.ChannelKeyConcurrencyBusy(c) {
+					return nil, service.ChannelKeyConcurrencyBusyError(c)
+				}
 				if imageErr, ok := err.(*types.NewAPIError); ok {
 					return nil, imageErr
 				}
 				return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelayRetryGetChannelFailed, map[string]any{"Group": selectGroup, "Model": info.OriginModelName, "Error": err.Error()})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 			}
 			if channel == nil {
+				if service.ChannelKeyConcurrencyBusy(c) {
+					return nil, service.ChannelKeyConcurrencyBusyError(c)
+				}
 				err := errors.New(i18n.T(c, i18n.MsgRelayRetryNoAvailableChannel, map[string]any{"Group": selectGroup, "Model": info.OriginModelName}))
 				if service.GetChannelConstraints(c).ImageInputModel != "" {
 					return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
@@ -1066,11 +1102,14 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	}
 	newAPIError := middleware.SetupContextForSelectedChannelWithKeyExclusions(c, channel, modelName, retryParam.ExcludedChannelKeys(channel.Id))
 	if newAPIError != nil {
-		if newAPIError.GetErrorCode() != types.ErrorCodeChannelNoAvailableKey {
+		if newAPIError.GetErrorCode() != types.ErrorCodeChannelNoAvailableKey && !service.ChannelKeyConcurrencyBusy(c) {
 			return nil, newAPIError
 		}
 		_, pinned, _ := constraints.ResolvedPin()
-		if !pinned && (preferredChannelID > 0 || imageRouting && !service.ShouldSkipRetryAfterChannelAffinityFailure(c)) {
+		if service.ChannelKeyConcurrencyBusy(c) && info.IsContextFallbackActive() && info.ContextFallback.RouteMode == dto.ContextFallbackModeSame {
+			return nil, newAPIError
+		}
+		if !pinned && (service.ChannelKeyConcurrencyBusy(c) || preferredChannelID > 0 || imageRouting && !service.ShouldSkipRetryAfterChannelAffinityFailure(c)) {
 			if retryParam.ExcludedChannelIDs == nil {
 				retryParam.ExcludedChannelIDs = make(map[int]struct{})
 			}

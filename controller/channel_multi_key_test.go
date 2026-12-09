@@ -56,7 +56,7 @@ func TestMultiKeyManagement(t *testing.T) {
 	t.Run("concurrent actions and pool changes", func(t *testing.T) {
 		ch := &model.Channel{Name: t.Name(), Type: 1, Key: "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM\nN\nO\nP",
 			Status: common.ChannelStatusEnabled, Models: "test-model", Group: "default",
-			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 16, MultiKeyMode: constant.MultiKeyModePolling}}
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 16, MultiKeyMode: constant.MultiKeyModePolling, KeyConcurrencyLimit: 7}}
 		require.NoError(t, ch.Insert())
 		t.Cleanup(func() { require.NoError(t, ch.Delete()) })
 		newRequest := func(handler gin.HandlerFunc, method, path, body string) *httptest.ResponseRecorder {
@@ -94,6 +94,25 @@ func TestMultiKeyManagement(t *testing.T) {
 			require.NoError(t, err)
 			return channel
 		}
+		update := func(body string) response {
+			t.Helper()
+			return parse(newRequest(UpdateChannel, http.MethodPut, "/api/channel/", body))
+		}
+		assert.Equal(t, 7, load().ChannelInfo.KeyConcurrencyLimit)
+		require.True(t, update(fmt.Sprintf(`{"id":%d,"channel_info":{"key_concurrency_limit":9,"is_multi_key":false,"multi_key_size":999,"multi_key_status_list":{},"multi_key_mode":"invalid"}}`, ch.Id)).Success)
+		saved := load()
+		assert.Equal(t, 9, saved.ChannelInfo.KeyConcurrencyLimit)
+		assert.True(t, saved.ChannelInfo.IsMultiKey)
+		for _, invalidLimit := range []string{"-1", "1000001", "1.5"} {
+			result := update(fmt.Sprintf(`{"id":%d,"channel_info":{"key_concurrency_limit":%s}}`, ch.Id, invalidLimit))
+			assert.False(t, result.Success, "invalid update value %s must fail", invalidLimit)
+			assert.Equal(t, 9, load().ChannelInfo.KeyConcurrencyLimit)
+		}
+		assert.Equal(t, 16, saved.ChannelInfo.MultiKeySize)
+		assert.Equal(t, constant.MultiKeyModePolling, saved.ChannelInfo.MultiKeyMode)
+		assert.Empty(t, saved.ChannelInfo.MultiKeyStatusList)
+		assert.Empty(t, saved.ChannelInfo.MultiKeyDisabledReason)
+		assert.Empty(t, saved.ChannelInfo.MultiKeyDisabledTime)
 		list := parse(manage("get_key_status", `,"page":2,"page_size":10`))
 		require.True(t, list.Success)
 		assert.Equal(t, 16, list.Data.KeyCount)
@@ -151,7 +170,7 @@ func TestMultiKeyManagement(t *testing.T) {
 			fmt.Sprintf(`{"model":"test-model","user_prompt":"hi","key_index":0,"key_pool_version":%q}`, list.Data.KeyPoolVersion)))
 		assert.False(t, stalePromptTest.Success)
 		assert.Equal(t, "key_pool_changed", stalePromptTest.Error)
-		saved := load()
+		saved = load()
 		assert.Equal(t, "B", saved.GetKeys()[0])
 		assert.Equal(t, common.ChannelStatusManuallyDisabled, saved.ChannelInfo.MultiKeyStatusList[0])
 		assert.Equal(t, "manual operation", saved.ChannelInfo.MultiKeyDisabledReason[0])
@@ -176,6 +195,7 @@ func TestMultiKeyManagement(t *testing.T) {
 		require.Len(t, saved.GetKeys(), 17)
 		assert.NotContains(t, saved.GetKeys(), "A")
 		assert.ElementsMatch(t, []string{"Q", "R"}, saved.GetKeys()[15:])
+		assert.Equal(t, 9, saved.ChannelInfo.KeyConcurrencyLimit, "key append without the nested field preserves the limit")
 		require.True(t, model.UpdateChannelStatus(ch.Id, "C", common.ChannelStatusAutoDisabled, "expired"))
 		require.True(t, parse(manage("disable_key", `,"key_index":1`)).Success)
 		assert.False(t, model.RecoverAutoDisabledChannel(ch.Id, "C"))
@@ -196,6 +216,37 @@ func TestMultiKeyManagement(t *testing.T) {
 		var rejectedAudit model.AuditLog
 		require.NoError(t, database.Where("action = ? AND success = ?", "channel.multi_key_manage", false).Last(&rejectedAudit).Error)
 		assert.False(t, rejectedAudit.Success)
+		assert.Equal(t, 9, load().ChannelInfo.KeyConcurrencyLimit, "automatic status changes retain the configured limit")
+
+		require.True(t, update(fmt.Sprintf(`{"id":%d,"key_mode":"append","key":"S","channel_info":{"key_concurrency_limit":0}}`, ch.Id)).Success)
+		saved = load()
+		assert.Equal(t, 0, saved.ChannelInfo.KeyConcurrencyLimit, "explicit zero clears the limit during a key edit")
+		assert.Contains(t, saved.GetKeys(), "S")
+		assert.True(t, saved.ChannelInfo.IsMultiKey)
+		assert.Equal(t, constant.MultiKeyModePolling, saved.ChannelInfo.MultiKeyMode)
+
+		require.True(t, update(fmt.Sprintf(`{"id":%d,"key_mode":"replace","key":"T\nU","channel_info":{"key_concurrency_limit":1000000,"is_multi_key":false,"multi_key_size":999}}`, ch.Id)).Success)
+		saved = load()
+		assert.Equal(t, []string{"T", "U"}, saved.GetKeys())
+		assert.Equal(t, maxKeyConcurrencyLimit, saved.ChannelInfo.KeyConcurrencyLimit)
+		assert.True(t, saved.ChannelInfo.IsMultiKey)
+		assert.Equal(t, 2, saved.ChannelInfo.MultiKeySize)
+		require.True(t, model.UpdateChannelStatus(ch.Id, "T", common.ChannelStatusAutoDisabled, "expired"))
+		assert.Equal(t, maxKeyConcurrencyLimit, load().ChannelInfo.KeyConcurrencyLimit, "status updates retain the configured limit")
+		require.True(t, update(fmt.Sprintf(`{"id":%d,"name":"updated"}`, ch.Id)).Success)
+		assert.Equal(t, maxKeyConcurrencyLimit, load().ChannelInfo.KeyConcurrencyLimit, "omitted nested field preserves the limit")
+
+		legacy := &model.Channel{Name: t.Name() + "-legacy", Type: 1, Key: "LEGACY", Status: common.ChannelStatusEnabled, Models: "test-model", Group: "default"}
+		require.NoError(t, legacy.Insert())
+		t.Cleanup(func() { require.NoError(t, legacy.Delete()) })
+		loadedLegacy, err := model.GetChannelById(legacy.Id, true)
+		require.NoError(t, err)
+		assert.Zero(t, loadedLegacy.ChannelInfo.KeyConcurrencyLimit, "legacy JSON without the field defaults to unlimited")
+		require.True(t, update(fmt.Sprintf(`{"id":%d,"channel_info":{"key_concurrency_limit":7}}`, legacy.Id)).Success)
+		require.True(t, update(fmt.Sprintf(`{"id":%d,"channel_info":{"key_concurrency_limit":0}}`, legacy.Id)).Success)
+		loadedLegacy, err = model.GetChannelById(legacy.Id, true)
+		require.NoError(t, err)
+		assert.Zero(t, loadedLegacy.ChannelInfo.KeyConcurrencyLimit, "single-key zero is persisted even when ChannelInfo has no other fields")
 	})
 
 	t.Run("connection test uses configured request and selected key", func(t *testing.T) {

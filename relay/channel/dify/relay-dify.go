@@ -88,7 +88,7 @@ func uploadDifyFile(c *gin.Context, info *relaycommon.RelayInfo, user string, me
 		writer.Close()
 
 		// Create HTTP request
-		req, err := http.NewRequestWithContext(c.Request.Context(), "POST", uploadUrl, body)
+		req, err := http.NewRequestWithContext(service.ChannelKeyConcurrencyRequestContext(c), "POST", uploadUrl, body)
 		if err != nil {
 			common.SysLog(common.LogText("failed to create request: %s", err.Error()))
 			return nil

@@ -11,6 +11,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestValidateKeyConcurrencyLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		limit   int
+		wantErr bool
+	}{
+		{name: "unlimited", limit: 0},
+		{name: "maximum", limit: maxKeyConcurrencyLimit},
+		{name: "negative", limit: -1, wantErr: true},
+		{name: "above maximum", limit: maxKeyConcurrencyLimit + 1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateChannel(&model.Channel{Key: "test-key", ChannelInfo: model.ChannelInfo{KeyConcurrencyLimit: tc.limit}}, true)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "key_concurrency_limit")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestValidateTaskPluginChannel(t *testing.T) {
 	source := `
 export const meta = {apiVersion: 1, key: "channel-validation", name: "Validation", version: "1.0.0", author: {name: "Test"}, models: ["doc"], fetchMode: "per_task"};

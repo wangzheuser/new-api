@@ -35,6 +35,7 @@ import {
 import type {
   Channel,
   ChannelNativeProbeDraft,
+  ChannelWritePayload,
   UpdateChannelRequest,
 } from '../types'
 import {
@@ -287,12 +288,20 @@ function addRequiredIssue(
   })
 }
 
+const KEY_CONCURRENCY_LIMIT_ERROR =
+  'Key concurrency limit must be an integer between 0 and 1,000,000'
+
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
     type: z.number().min(0, ERROR_MESSAGES.REQUIRED_TYPE),
     base_url: z.string().optional(),
     key: z.string(),
+    key_concurrency_limit: z
+      .number({ error: KEY_CONCURRENCY_LIMIT_ERROR })
+      .int(KEY_CONCURRENCY_LIMIT_ERROR)
+      .min(0, KEY_CONCURRENCY_LIMIT_ERROR)
+      .max(1_000_000, KEY_CONCURRENCY_LIMIT_ERROR),
     openai_organization: z.string().optional(),
     models: z.string().min(1, ERROR_MESSAGES.REQUIRED_MODELS),
     group: z.array(z.string()).min(1, ERROR_MESSAGES.REQUIRED_GROUP),
@@ -681,6 +690,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   type: 1,
   base_url: '',
   key: '',
+  key_concurrency_limit: 0,
   openai_organization: '',
   models: '',
   group: ['default'],
@@ -945,6 +955,7 @@ export function transformChannelToFormDefaults(
     type: channel.type,
     base_url: channel.base_url || '',
     key: '', // Never populate key from backend for security
+    key_concurrency_limit: channel.channel_info?.key_concurrency_limit ?? 0,
     openai_organization: channel.openai_organization || '',
     models: channel.models || '',
     group: parseGroups(channel.group || 'default'),
@@ -1225,15 +1236,16 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
   mode: 'single' | 'batch' | 'multi_to_single'
   multi_key_mode?: 'random' | 'polling'
   batch_add_set_key_prefix_2_name?: boolean
-  channel: Partial<Channel>
+  channel: ChannelWritePayload
 } {
   const mode = formData.multi_key_mode || 'single'
 
-  const channel: Partial<Channel> = {
+  const channel: ChannelWritePayload = {
     name: formData.name,
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,
     key: formData.key,
+    channel_info: { key_concurrency_limit: formData.key_concurrency_limit },
     openai_organization: formData.openai_organization || null,
     models: formData.models,
     group: formatGroups(formData.group),
@@ -1280,6 +1292,7 @@ export function transformFormDataToUpdatePayload(
 ): UpdateChannelRequest {
   const payload: UpdateChannelRequest = {
     id: channelId,
+    channel_info: { key_concurrency_limit: formData.key_concurrency_limit },
     name: formData.name,
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,

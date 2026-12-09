@@ -103,7 +103,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 			return service.TaskErrorWrapperLocal(mappingErr, "model_mapping_failed", http.StatusBadRequest)
 		}
 		common.SetContextKey(c, constant.ContextKeyChannelHealthModel, healthModel)
-		key, keyIndex, newAPIError := service.SelectChannelKeyForRequest(c, ch, healthModel, nil)
+		key, keyIndex, newAPIError := service.SelectChannelKeyWithConcurrencyForRequest(c, ch, healthModel, nil, nil)
 		if newAPIError != nil {
 			return service.TaskErrorWrapper(newAPIError, "channel_no_available_key", newAPIError.StatusCode)
 		}

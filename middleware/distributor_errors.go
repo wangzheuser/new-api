@@ -12,7 +12,7 @@ import (
 
 // recordDistributorSetupError persists a terminal error that occurred before Relay started.
 func recordDistributorSetupError(c *gin.Context, channel *model.Channel, err *types.NewAPIError) {
-	if c == nil || err == nil {
+	if c == nil || err == nil || service.ChannelKeyConcurrencyBusy(c) {
 		return
 	}
 	logErr := err

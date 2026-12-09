@@ -229,12 +229,12 @@ func getAwsModelID(requestModel string) string {
 
 func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
 
-	ctx, cancel := newAwsInvokeContext(c.Request.Context())
+	ctx, cancel := newAwsInvokeContext(service.ChannelKeyConcurrencyRequestContext(c))
 	defer cancel()
 
 	awsResp, err := a.AwsClient.InvokeModel(ctx, a.AwsReq.(*bedrockruntime.InvokeModelInput))
 	if err != nil {
-		return newAwsInvokeError(c.Request.Context(), err, "InvokeModel"), nil
+		return newAwsInvokeError(service.ChannelKeyConcurrencyRequestContext(c), err, "InvokeModel"), nil
 	}
 
 	claudeInfo := &claude.ClaudeResponseInfo{
@@ -258,12 +258,12 @@ func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types
 }
 
 func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
-	ctx, cancel := newAwsInvokeContext(c.Request.Context())
+	ctx, cancel := newAwsInvokeContext(service.ChannelKeyConcurrencyRequestContext(c))
 	defer cancel()
 
 	awsResp, err := a.AwsClient.InvokeModelWithResponseStream(ctx, a.AwsReq.(*bedrockruntime.InvokeModelWithResponseStreamInput))
 	if err != nil {
-		return newAwsInvokeError(c.Request.Context(), err, "InvokeModelWithResponseStream"), nil
+		return newAwsInvokeError(service.ChannelKeyConcurrencyRequestContext(c), err, "InvokeModelWithResponseStream"), nil
 	}
 	stream := awsResp.GetStream()
 	defer stream.Close()
@@ -315,12 +315,12 @@ streamLoop:
 // Nova模型处理函数
 func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
 
-	ctx, cancel := newAwsInvokeContext(c.Request.Context())
+	ctx, cancel := newAwsInvokeContext(service.ChannelKeyConcurrencyRequestContext(c))
 	defer cancel()
 
 	awsResp, err := a.AwsClient.InvokeModel(ctx, a.AwsReq.(*bedrockruntime.InvokeModelInput))
 	if err != nil {
-		return newAwsInvokeError(c.Request.Context(), err, "InvokeModel"), nil
+		return newAwsInvokeError(service.ChannelKeyConcurrencyRequestContext(c), err, "InvokeModel"), nil
 	}
 
 	// 解析Nova响应
