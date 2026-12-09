@@ -2,6 +2,7 @@ package common
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -610,6 +611,11 @@ func (b *ResponseOverrideBuffer) release(commit, flush bool) error {
 	defer b.mu.Unlock()
 	n := 0
 	var err error
+	if commit && b.info != nil && b.info.StreamStatus != nil && b.info.StreamStatus.ClientUnavailable() {
+		commit = false
+		err = errors.New("downstream client is unavailable")
+		b.writeError = err
+	}
 	if commit && b.context != nil && b.context.Request != nil {
 		if requestErr := b.context.Request.Context().Err(); requestErr != nil {
 			commit = false

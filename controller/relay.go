@@ -385,6 +385,8 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			}
 			if requestErr := c.Request.Context().Err(); requestErr != nil {
 				newAPIError = types.NewError(requestErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			} else if relayInfo.StreamStatus.ClientUnavailable() {
+				newAPIError = types.NewError(errors.New("downstream client is unavailable"), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
 		}
 		if newAPIError == nil {

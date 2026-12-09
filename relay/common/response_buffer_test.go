@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -339,6 +340,27 @@ func newResponseOverrideBufferTestContext(t *testing.T, override map[string]inte
 	}
 	StartResponseOverrideBuffer(c, info)
 	return c, recorder, info
+}
+
+func TestResponseOverrideBufferCommitSkipsUnavailableClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	status := NewStreamStatus()
+	info := &RelayInfo{BufferResponse: true, IsStream: true, StreamStatus: status}
+	StartResponseOverrideBuffer(c, info)
+	buffer := CurrentResponseOverrideBuffer(c)
+	require.NotNil(t, buffer)
+
+	_, err := c.Writer.Write([]byte("candidate"))
+	require.NoError(t, err)
+	status.SetEndReason(StreamEndReasonPingFail, errors.New("ping failed"))
+
+	err = buffer.Commit(c)
+	require.ErrorContains(t, err, "downstream client is unavailable")
+	assert.Empty(t, recorder.Body.String())
+	assert.False(t, status.ClientPayloadIsCommitted())
 }
 
 func TestResponseOverrideBufferCommitSkipsCanceledRequest(t *testing.T) {
