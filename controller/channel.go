@@ -484,10 +484,15 @@ func GetChannelKey(c *gin.Context) {
 // extended with; it comfortably covers every built-in and installed plugin.
 const maxTaskExtendPluginKeys = 32
 
+const maxKeyConcurrencyLimit = 1_000_000
+
 // validateChannel 通用的渠道校验函数
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
+	}
+	if channel.ChannelInfo.KeyConcurrencyLimit < 0 || channel.ChannelInfo.KeyConcurrencyLimit > maxKeyConcurrencyLimit {
+		return fmt.Errorf("key_concurrency_limit must be between 0 and %d", maxKeyConcurrencyLimit)
 	}
 
 	// 校验 channel settings
@@ -1075,8 +1080,40 @@ type ChannelStatusBatchRequest struct {
 	Status int   `json:"status"`
 }
 
+// keyConcurrencyLimitPatch returns the limit only when the nested field is present.
+func keyConcurrencyLimitPatch(requestData map[string]any) (int, bool, error) {
+	rawChannelInfo, exists := requestData["channel_info"]
+	if !exists || rawChannelInfo == nil {
+		return 0, false, nil
+	}
+	channelInfo, ok := rawChannelInfo.(map[string]any)
+	if !ok {
+		return 0, false, fmt.Errorf("channel_info must be an object")
+	}
+	rawLimit, exists := channelInfo["key_concurrency_limit"]
+	if !exists {
+		return 0, false, nil
+	}
+	limit, ok := rawLimit.(float64)
+	if !ok || limit < 0 || limit > maxKeyConcurrencyLimit {
+		return 0, true, fmt.Errorf("key_concurrency_limit must be between 0 and %d", maxKeyConcurrencyLimit)
+	}
+	if limit != float64(int(limit)) {
+		return 0, true, fmt.Errorf("key_concurrency_limit must be an integer")
+	}
+	return int(limit), true, nil
+}
+
 // prepareMultiKeyUpdate validates multi-key update options and promotes a single-key channel when requested.
 func prepareMultiKeyUpdate(channel *PatchChannel, originChannel *model.Channel, requestData map[string]any) error {
+	channel.ChannelInfo = originChannel.ChannelInfo
+	limit, limitProvided, err := keyConcurrencyLimitPatch(requestData)
+	if err != nil {
+		return err
+	}
+	if limitProvided {
+		channel.ChannelInfo.KeyConcurrencyLimit = limit
+	}
 	if channel.MultiKeyMode != nil && *channel.MultiKeyMode != "" {
 		switch constant.MultiKeyMode(*channel.MultiKeyMode) {
 		case constant.MultiKeyModeRandom, constant.MultiKeyModePolling:
@@ -1202,6 +1239,13 @@ func normalizeChannelUpdatePayload(channel *PatchChannel, originChannel *model.C
 	}
 	// Server-managed multi-key metadata always comes from the persisted channel.
 	effectiveChannel.ChannelInfo = originChannel.ChannelInfo
+	limit, limitProvided, err := keyConcurrencyLimitPatch(requestData)
+	if err != nil {
+		return err
+	}
+	if limitProvided {
+		effectiveChannel.ChannelInfo.KeyConcurrencyLimit = limit
+	}
 	if err := validateChannel(&effectiveChannel.Channel, false); err != nil {
 		return err
 	}
@@ -1300,7 +1344,9 @@ func UpdateChannel(c *gin.Context) {
 
 	_, modelsProvided := requestData["models"]
 	clearMultiKeyTemporaryState := channel.KeyMode != nil && *channel.KeyMode == "replace"
-	if channel.KeyMode != nil || channel.MultiKeyMode != nil {
+	channelInfo, _ := requestData["channel_info"].(map[string]any)
+	_, keyConcurrencyLimitProvided := channelInfo["key_concurrency_limit"]
+	if channel.KeyMode != nil || channel.MultiKeyMode != nil || keyConcurrencyLimitProvided {
 		err = channel.UpdateWithKeyEdit(func(latest *model.Channel) error {
 			if err := prepareMultiKeyUpdate(&channel, latest, requestData); err != nil {
 				return err

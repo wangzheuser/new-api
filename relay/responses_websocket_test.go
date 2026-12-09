@@ -22,11 +22,25 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func setupRelayKeyConcurrencyRedis(t *testing.T) {
+	t.Helper()
+	server := miniredis.RunT(t)
+	previousClient := common.RDB
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	common.RDB = client
+	t.Cleanup(func() {
+		_ = client.Close()
+		common.RDB = previousClient
+	})
+}
 
 // normalizeResponsesWSTestMessage runs the read-loop envelope parse followed by
 // request normalization, exactly as the session does for one response.create.
@@ -115,6 +129,152 @@ func TestSelectResponsesWSChannelHonorsPinsAndFilters(t *testing.T) {
 			assert.False(t, service.ShouldRetryRelayError(c, types.NewErrorWithStatusCode(errors.New("upstream failed"), types.ErrorCodeDoRequestFailed, 503), 2))
 		})
 	}
+}
+
+func TestSelectResponsesWSChannelRetriesBusyChannelsAndPreservesPins(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	setupRelayKeyConcurrencyRedis(t)
+	previousCache := common.MemoryCacheEnabled
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled = previousCache
+		model.InitChannelCache()
+	})
+	database := setupRelayChannelDB(t)
+	require.NoError(t, database.AutoMigrate(&model.Ability{}))
+	common.MemoryCacheEnabled = true
+
+	busy := &model.Channel{
+		Name: "busy", Key: "busy-key", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI,
+		Group: "default", Models: "ws-model", Priority: common.GetPointer(int64(0)),
+		ChannelInfo: model.ChannelInfo{KeyConcurrencyLimit: 1},
+	}
+	fallback := &model.Channel{
+		Name: "fallback", Key: "fallback-key", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI,
+		Group: "default", Models: "ws-model", Priority: common.GetPointer(int64(1)),
+		ChannelInfo: model.ChannelInfo{KeyConcurrencyLimit: 1},
+	}
+	for _, channel := range []*model.Channel{busy, fallback} {
+		channel.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true})
+		require.NoError(t, database.Create(channel).Error)
+		require.NoError(t, database.Create(&model.Ability{ChannelId: channel.Id, Model: "ws-model", Group: "default", Enabled: true, Priority: channel.Priority}).Error)
+	}
+	model.InitChannelCache()
+
+	busyLease, acquired, err := service.AcquireChannelKeyConcurrency(context.Background(), busy.Id, busy.Key, 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(busyLease.Release)
+	newContext := func() *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		t.Cleanup(func() { service.ReleaseChannelKeyConcurrencyLease(c) })
+		return c
+	}
+
+	c := newContext()
+	params := &service.RetryParam{Ctx: c, ModelName: "ws-model", TokenGroup: "default", PreferredChannelID: busy.Id}
+	selected, apiErr := selectResponsesWSChannel(c, "ws-model", params)
+	require.Nil(t, apiErr)
+	require.NotNil(t, selected)
+	assert.Equal(t, fallback.Id, selected.Id)
+	assert.Contains(t, params.ExcludedChannelIDs, busy.Id)
+	duplicateLease, acquired, err := service.AcquireChannelKeyConcurrency(context.Background(), fallback.Id, fallback.Key, 1)
+	require.NoError(t, err)
+	if acquired {
+		duplicateLease.Release()
+	}
+	require.False(t, acquired, "fallback selection must hold exactly one key slot")
+	service.ReleaseChannelKeyConcurrencyLease(c)
+
+	c = newContext()
+	service.GetChannelConstraints(c).ImageInputModel = "ws-model"
+	params = &service.RetryParam{Ctx: c, ModelName: "ws-model", TokenGroup: "default", PreferredChannelID: busy.Id}
+	selected, apiErr = selectResponsesWSChannel(c, "ws-model", params)
+	require.Nil(t, apiErr)
+	require.NotNil(t, selected)
+	assert.Equal(t, fallback.Id, selected.Id)
+	assert.Contains(t, params.ExcludedChannelIDs, busy.Id)
+	service.ReleaseChannelKeyConcurrencyLease(c)
+
+	fallbackLease, acquired, err := service.AcquireChannelKeyConcurrency(context.Background(), fallback.Id, fallback.Key, 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(fallbackLease.Release)
+
+	c = newContext()
+	params = &service.RetryParam{Ctx: c, ModelName: "ws-model", TokenGroup: "default", PreferredChannelID: busy.Id}
+	selected, apiErr = selectResponsesWSChannel(c, "ws-model", params)
+	require.Nil(t, selected)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCode(service.ErrorCodeChannelKeyConcurrencyBusy), apiErr.GetErrorCode())
+	assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+	assert.Equal(t, "1", c.Writer.Header().Get("Retry-After"))
+	errorPayload, err := buildResponsesWSErrorPayload("evt_busy", "", apiErr)
+	require.NoError(t, err)
+	var errorEvent responsesWSErrorEvent
+	require.NoError(t, common.Unmarshal(errorPayload, &errorEvent))
+	assert.Equal(t, http.StatusServiceUnavailable, errorEvent.Status)
+
+	c = newContext()
+	service.GetChannelConstraints(c).AddPin(appdto.ChannelPin{ChannelId: busy.Id, Source: appdto.PinSourceToken, Rank: appdto.PinRankToken, RetryMode: appdto.PinRetrySingleAttempt})
+	params = &service.RetryParam{Ctx: c, ModelName: "ws-model", TokenGroup: "default"}
+	selected, apiErr = selectResponsesWSChannel(c, "ws-model", params)
+	require.Nil(t, selected)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCode(service.ErrorCodeChannelKeyConcurrencyBusy), apiErr.GetErrorCode())
+	assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+	assert.Empty(t, params.ExcludedChannelIDs, "a pinned busy channel must not route to another channel")
+}
+
+func TestResponsesWSLeaseCancellationClosesSessionAndTarget(t *testing.T) {
+	setupRelayKeyConcurrencyRedis(t)
+	leaseContext, cancelLease := context.WithCancel(context.Background())
+	lease, acquired, err := service.AcquireChannelKeyConcurrency(leaseContext, 901, "ws-lease-key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+
+	accepted := make(chan *websocket.Conn, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, upgradeErr := upgrader.Upgrade(w, r, nil)
+		if upgradeErr == nil {
+			accepted <- conn
+		}
+	}))
+	defer server.Close()
+	clientURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	client, _, err := websocket.DefaultDialer.Dial(clientURL, nil)
+	require.NoError(t, err)
+	target := <-accepted
+	require.NotNil(t, target)
+	t.Cleanup(func() {
+		cancelLease()
+		lease.Release()
+		_ = client.Close()
+		_ = target.Close()
+	})
+
+	sessionContext, cancelSession := context.WithCancel(context.Background())
+	session := &responsesWSSession{ctx: sessionContext, cancel: cancelSession, client: client}
+	require.True(t, session.setTarget(target, lease))
+	duplicateLease, acquired, err := service.AcquireChannelKeyConcurrency(context.Background(), 901, "ws-lease-key", 1)
+	require.NoError(t, err)
+	if acquired {
+		duplicateLease.Release()
+	}
+	require.False(t, acquired, "the session must retain the key slot after setup returns")
+	cancelLease()
+
+	client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err = client.ReadMessage()
+	require.Error(t, err, "lease context cancellation must close both websocket endpoints")
+	assert.Error(t, session.ctx.Err())
+	assert.Nil(t, session.getTarget())
+	assert.Error(t, lease.Context().Err())
+	releasedLease, acquired, err := service.AcquireChannelKeyConcurrency(context.Background(), 901, "ws-lease-key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired, "session shutdown must release its key slot")
+	releasedLease.Release()
 }
 
 // The WebSocket relay must admit the same model names as the HTTP distributor

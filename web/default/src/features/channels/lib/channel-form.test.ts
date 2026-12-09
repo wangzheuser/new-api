@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import type { Channel } from '../types'
+import { channelSchema, type Channel } from '../types'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   channelFormSchema,
@@ -72,6 +72,7 @@ function createChannel(
       multi_key_size: 0,
       multi_key_polling_index: 0,
       multi_key_mode: 'random',
+      key_concurrency_limit: 0,
     },
     settings: '{}',
   }
@@ -570,9 +571,13 @@ describe('channel history turn limit', () => {
         JSON.parse(String(payload.setting)).system_prompt,
         'keep prompt'
       )
+      const reloadedChannel = {
+        ...channel,
+        ...payload,
+        channel_info: { ...channel.channel_info, ...payload.channel_info },
+      }
       assert.equal(
-        transformChannelToFormDefaults({ ...channel, ...payload })
-          .history_turn_limit,
+        transformChannelToFormDefaults(reloadedChannel).history_turn_limit,
         95
       )
     }
@@ -622,6 +627,104 @@ describe('channel history turn limit', () => {
       hasAdvancedSettingsErrors({ history_turn_limit: { type: 'manual' } }),
       true
     )
+  })
+})
+
+describe('per-Key concurrency limit', () => {
+  test('defaults legacy channel responses and new forms to unlimited', () => {
+    const legacyResponse = {
+      ...createChannel({}),
+      channel_info: {
+        is_multi_key: false,
+        multi_key_size: 0,
+        multi_key_polling_index: 0,
+        multi_key_mode: 'random',
+      },
+    }
+
+    const legacyChannel = channelSchema.parse(legacyResponse)
+
+    assert.equal(legacyChannel.channel_info.key_concurrency_limit, 0)
+    assert.equal(CHANNEL_FORM_DEFAULT_VALUES.key_concurrency_limit, 0)
+    assert.equal(
+      transformChannelToFormDefaults(legacyChannel).key_concurrency_limit,
+      0
+    )
+  })
+
+  test('loads and writes limits for single and multi-Key channels', () => {
+    for (const isMultiKey of [false, true]) {
+      const channel = createChannel({})
+      channel.channel_info = {
+        is_multi_key: isMultiKey,
+        multi_key_size: 2,
+        multi_key_polling_index: 3,
+        multi_key_mode: 'polling',
+        key_concurrency_limit: 8,
+      }
+      const values = transformChannelToFormDefaults(channel)
+
+      assert.equal(values.key_concurrency_limit, 8)
+      const createPayload = transformFormDataToCreatePayload({
+        ...values,
+        key: 'new-key',
+      })
+      assert.deepEqual(createPayload.channel.channel_info, {
+        key_concurrency_limit: 8,
+      })
+      const updatePayload = transformFormDataToUpdatePayload(
+        values,
+        channel.id,
+        isMultiKey
+      )
+      assert.deepEqual(updatePayload.channel_info, {
+        key_concurrency_limit: 8,
+      })
+      assert.equal(Object.hasOwn(updatePayload, 'multi_key_mode'), false)
+    }
+  })
+
+  test('saves zero when an existing limit is reset to unlimited', () => {
+    const channel = createChannel({})
+    channel.channel_info.key_concurrency_limit = 12
+    const values = transformChannelToFormDefaults(channel)
+    const updatePayload = transformFormDataToUpdatePayload(
+      { ...values, key_concurrency_limit: 0 },
+      channel.id
+    )
+
+    assert.deepEqual(updatePayload.channel_info, { key_concurrency_limit: 0 })
+  })
+
+  test('accepts only integer limits from zero through one million', () => {
+    for (const key_concurrency_limit of [0, 1, 1_000_000]) {
+      const result = channelFormSchema.safeParse({
+        ...CHANNEL_FORM_DEFAULT_VALUES,
+        name: 'Concurrency channel',
+        key: 'key',
+        models: 'model',
+        key_concurrency_limit,
+      })
+      assert.equal(result.success, true)
+    }
+
+    for (const key_concurrency_limit of [-1, 1.5, 1_000_001]) {
+      const result = channelFormSchema.safeParse({
+        ...CHANNEL_FORM_DEFAULT_VALUES,
+        name: 'Concurrency channel',
+        key: 'key',
+        models: 'model',
+        key_concurrency_limit,
+      })
+      assert.equal(result.success, false)
+      if (!result.success) {
+        assert.ok(
+          result.error.issues.some(
+            (issue) => issue.path[0] === 'key_concurrency_limit'
+          )
+        )
+      }
+    }
   })
 })
 

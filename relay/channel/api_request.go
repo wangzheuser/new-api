@@ -320,7 +320,15 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 }
 
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
-	fullRequestURL, err := a.GetRequestURL(info)
+	var fullRequestURL string
+	var err error
+	if contextualURL, ok := a.(interface {
+		GetRequestURLWithContext(*gin.Context, *common.RelayInfo) (string, error)
+	}); ok {
+		fullRequestURL, err = contextualURL.GetRequestURLWithContext(c, info)
+	} else {
+		fullRequestURL, err = a.GetRequestURL(info)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
@@ -370,7 +378,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 
 	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
-	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
+	req, err := http.NewRequestWithContext(service.ChannelKeyConcurrencyRequestContext(c), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
@@ -403,7 +411,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
 	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
-	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
+	req, err := http.NewRequestWithContext(service.ChannelKeyConcurrencyRequestContext(c), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
@@ -458,11 +466,12 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, err
 	}
+	requestContext := service.ChannelKeyConcurrencyRequestContext(c)
 	var stopCancellation func() bool
-	dialContext := httptrace.WithClientTrace(c.Request.Context(), &httptrace.ClientTrace{
+	dialContext := httptrace.WithClientTrace(requestContext, &httptrace.ClientTrace{
 		GotConn: func(connection httptrace.GotConnInfo) {
 			if connection.Conn != nil {
-				stopCancellation = context.AfterFunc(c.Request.Context(), func() { _ = connection.Conn.Close() })
+				stopCancellation = context.AfterFunc(requestContext, func() { _ = connection.Conn.Close() })
 			}
 		},
 	})
@@ -751,7 +760,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
+	req, err := http.NewRequestWithContext(service.ChannelKeyConcurrencyRequestContext(c), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
@@ -780,5 +789,5 @@ func newTaskAPIRequest(c *gin.Context, fullRequestURL string, requestBody io.Rea
 	if c == nil || c.Request == nil {
 		return nil, errors.New("task client request is missing")
 	}
-	return http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
+	return http.NewRequestWithContext(service.ChannelKeyConcurrencyRequestContext(c), c.Request.Method, fullRequestURL, requestBody)
 }

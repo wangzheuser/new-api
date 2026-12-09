@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -41,6 +42,10 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 	if resp != nil {
 		info.TargetWs = resp.(*websocket.Conn)
 		defer info.TargetWs.Close()
+		stopLeaseCancellation := context.AfterFunc(service.ChannelKeyConcurrencyRequestContext(c), func() {
+			_ = info.TargetWs.Close()
+		})
+		defer stopLeaseCancellation()
 		var closeOnce sync.Once
 		unregister := wsmanager.Register(info.ChannelId, wsmanager.KindRealtime, func(reason string) {
 			closeOnce.Do(func() {

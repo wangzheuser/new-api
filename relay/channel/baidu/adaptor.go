@@ -1,10 +1,12 @@
 package baidu
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -12,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -44,6 +47,14 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	return a.getRequestURL(context.Background(), info)
+}
+
+func (a *Adaptor) GetRequestURLWithContext(c *gin.Context, info *relaycommon.RelayInfo) (string, error) {
+	return a.getRequestURL(service.ChannelKeyConcurrencyRequestContext(c), info)
+}
+
+func (a *Adaptor) getRequestURL(ctx context.Context, info *relaycommon.RelayInfo) (string, error) {
 	// https://cloud.baidu.com/doc/WENXINWORKSHOP/s/clntwmv7t
 	suffix := "chat/"
 	if strings.HasPrefix(info.UpstreamModelName, "Embedding") {
@@ -104,10 +115,12 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	fullRequestURL := fmt.Sprintf("%s/rpc/2.0/ai_custom/v1/wenxinworkshop/%s", info.ChannelBaseUrl, suffix)
 	var accessToken string
 	var err error
-	if accessToken, err = getBaiduAccessToken(info.ApiKey); err != nil {
+	if accessToken, err = getBaiduAccessTokenWithContext(ctx, info.ApiKey); err != nil {
 		return "", err
 	}
-	fullRequestURL += "?access_token=" + accessToken
+	query := url.Values{}
+	query.Set("access_token", accessToken)
+	fullRequestURL += "?" + query.Encode()
 	return fullRequestURL, nil
 }
 

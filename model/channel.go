@@ -67,8 +67,9 @@ type Channel struct {
 const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"
 
 type ChannelInfo struct {
-	IsMultiKey             bool                  `json:"is_multi_key"`                        // 是否多Key模式
-	MultiKeySize           int                   `json:"multi_key_size"`                      // 多Key模式下的Key数量
+	IsMultiKey             bool                  `json:"is_multi_key"`   // 是否多Key模式
+	MultiKeySize           int                   `json:"multi_key_size"` // 多Key模式下的Key数量
+	KeyConcurrencyLimit    int                   `json:"key_concurrency_limit,omitempty"`
 	MultiKeyStatusList     map[int]int           `json:"multi_key_status_list"`               // key状态列表，key index -> status
 	MultiKeyDisabledReason map[int]string        `json:"multi_key_disabled_reason,omitempty"` // key禁用原因列表，key index -> reason
 	MultiKeyDisabledTime   map[int]int64         `json:"multi_key_disabled_time,omitempty"`   // key禁用时间列表，key index -> time
@@ -751,8 +752,18 @@ func (channel *Channel) update(edit func(*Channel) error, resetHealth bool, clea
 		if channel.ChannelInfo.IsMultiKey && (resetHealth || !sameKeySet) && !latest.HasManualChannelOverride() {
 			channel.RecalculateMultiKeyStatus()
 		}
-		if err := tx.Model(channel).Updates(channel).Error; err != nil {
+		clearKeyConcurrencyLimit := latest.ChannelInfo.KeyConcurrencyLimit != 0 && channel.ChannelInfo.KeyConcurrencyLimit == 0
+		updates := tx.Model(channel)
+		if clearKeyConcurrencyLimit {
+			updates = updates.Omit("channel_info")
+		}
+		if err := updates.Updates(channel).Error; err != nil {
 			return err
+		}
+		if clearKeyConcurrencyLimit {
+			if err := tx.Model(channel).Update("channel_info", channel.ChannelInfo).Error; err != nil {
+				return err
+			}
 		}
 		// Struct updates skip zero values; an explicit empty model list must still be saved.
 		if len(clearModels) > 0 && clearModels[0] && channel.Models == "" {

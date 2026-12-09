@@ -97,13 +97,15 @@ type responsesWSSession struct {
 	nextEventIndex int
 	workers        sync.WaitGroup
 
-	clientWriteMu sync.Mutex
-	targetWriteMu sync.Mutex
-	connectionMu  sync.Mutex
-	target        *websocket.Conn
-	unregister    func()
-	stateMu       sync.Mutex
-	current       *responsesWSCallState
+	clientWriteMu           sync.Mutex
+	targetWriteMu           sync.Mutex
+	connectionMu            sync.Mutex
+	target                  *websocket.Conn
+	keyLease                *service.ChannelKeyConcurrencyLease
+	stopKeyLeaseFailureHook func() bool
+	unregister              func()
+	stateMu                 sync.Mutex
+	current                 *responsesWSCallState
 
 	// These fields belong to the serial request worker and describe the actual
 	// established connection. Per-request token/user data is never stored here.
@@ -115,6 +117,7 @@ type responsesWSSession struct {
 	lockedKeyIndex  int
 	lockedContext   map[appconstant.ContextKey]any
 	lockedRoute     dto.AdvancedCustomRoute
+	keyLeaseLost    bool
 }
 
 func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner ResponsesWSRequestRunner) *types.NewAPIError {
@@ -226,6 +229,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 }
 
 func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState, create responsesWSCreateRequest) (apiErr *types.NewAPIError) {
+	defer service.ReleaseChannelKeyConcurrencyLease(c)
 	policy := service.RequestPolicy(c)
 	modelName := create.Request.Model
 	started := time.Now()
@@ -236,6 +240,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket call panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			state.closeAfter = true
+		}
+		s.stateMu.Lock()
+		leaseLost := s.keyLeaseLost
+		s.stateMu.Unlock()
+		if leaseLost {
+			apiErr = service.ChannelKeyConcurrencyBusyError(c)
 			state.closeAfter = true
 		}
 		if info == nil && modelName != "" {
@@ -325,6 +336,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			adaptor.Init(info)
 			target, dialErr := relaychannel.DoWssRequest(adaptor, c, info, nil)
 			if dialErr != nil {
+				if service.ChannelKeyConcurrencyLeaseLost(c) {
+					return service.ChannelKeyConcurrencyBusyError(c)
+				}
+				if requestErr := c.Request.Context().Err(); requestErr != nil {
+					return types.NewError(requestErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+				}
+				service.ReleaseChannelKeyConcurrencyLease(c)
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
 				info.LastError = apiErr
@@ -372,11 +390,20 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				return apiErr
 			}
-			if !s.setTarget(target) {
+			lease := service.TakeChannelKeyConcurrencyLease(c)
+			if !s.setTarget(target, lease) {
+				leaseLost := lease != nil && lease.Lost()
+				lease.Release()
+				if leaseLost {
+					return service.ChannelKeyConcurrencyBusyError(c)
+				}
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
 			if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
 				state.closeAfter = true
+				if lease != nil && lease.Lost() {
+					return service.ChannelKeyConcurrencyBusyError(c)
+				}
 				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
 			service.FinishChannelKeyProbe(c, true)
@@ -804,14 +831,24 @@ func (s *responsesWSSession) getTarget() *websocket.Conn {
 	return s.target
 }
 
-func (s *responsesWSSession) setTarget(target *websocket.Conn) bool {
+func (s *responsesWSSession) setTarget(target *websocket.Conn, lease *service.ChannelKeyConcurrencyLease) bool {
 	s.connectionMu.Lock()
 	defer s.connectionMu.Unlock()
-	if s.ctx.Err() != nil {
+	if s.ctx.Err() != nil || (lease != nil && lease.Context().Err() != nil) {
 		_ = target.Close()
 		return false
 	}
-	s.target = target
+	s.target, s.keyLease = target, lease
+	if lease != nil {
+		s.stopKeyLeaseFailureHook = context.AfterFunc(lease.Context(), func() {
+			if lease.Lost() {
+				s.stateMu.Lock()
+				s.keyLeaseLost = true
+				s.stateMu.Unlock()
+			}
+			s.shutdown()
+		})
+	}
 	return true
 }
 
@@ -849,15 +886,19 @@ func (s *responsesWSSession) sendError(eventID, streamID string, apiErr *types.N
 
 func (s *responsesWSSession) closeTarget() {
 	s.connectionMu.Lock()
-	target, unregister := s.target, s.unregister
-	s.target, s.unregister = nil, nil
+	target, lease, unregister, stopLeaseFailureHook := s.target, s.keyLease, s.unregister, s.stopKeyLeaseFailureHook
+	s.target, s.keyLease, s.unregister, s.stopKeyLeaseFailureHook = nil, nil, nil, nil
 	s.connectionMu.Unlock()
+	if stopLeaseFailureHook != nil {
+		stopLeaseFailureHook()
+	}
 	if unregister != nil {
 		unregister()
 	}
 	if target != nil {
 		_ = target.Close()
 	}
+	lease.Release()
 }
 
 func (s *responsesWSSession) shutdown() {
@@ -1050,9 +1091,13 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 		constraints.AddFilter(appdto.ChannelFilter{Kind: appdto.FilterResponsesWebSocket})
 	}
 	_, pinned, _ := constraints.ResolvedPin()
+	sawBusyChannel := false
 	for {
 		channel, _, selectErr := service.SelectChannelForRequest(c, modelName, retryParam)
 		if selectErr != nil {
+			if sawBusyChannel {
+				return nil, service.ChannelKeyConcurrencyBusyError(c)
+			}
 			message := selectErr.Message
 			if selectErr.MessageID != "" {
 				message = i18n.T(c, selectErr.MessageID, selectErr.Params)
@@ -1067,10 +1112,16 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 		if setupErr == nil {
 			return channel, nil
 		}
-		if constraints.ImageInputModel == "" || setupErr.GetErrorCode() != types.ErrorCodeChannelNoAvailableKey {
+		isBusy := setupErr.GetErrorCode() == service.ErrorCodeChannelKeyConcurrencyBusy
+		if isBusy {
+			sawBusyChannel = true
+		} else if constraints.ImageInputModel == "" || setupErr.GetErrorCode() != types.ErrorCodeChannelNoAvailableKey {
 			return nil, setupErr
 		}
 		if pinned || service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
+			if isBusy || constraints.ImageInputModel == "" {
+				return nil, setupErr
+			}
 			return nil, types.NewErrorWithStatusCode(setupErr, setupErr.GetErrorCode(), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 		if retryParam.ExcludedChannelIDs == nil {

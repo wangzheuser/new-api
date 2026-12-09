@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -86,7 +87,11 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 	c.Set("coze_conversation_id", cozeResponse.Data.ConversationId)
 	c.Set("coze_chat_id", cozeResponse.Data.Id)
 	// 轮询检查消息是否完成
+	requestContext := service.ChannelKeyConcurrencyRequestContext(c)
 	for {
+		if err := requestContext.Err(); err != nil {
+			return nil, err
+		}
 		err, isComplete := checkIfChatComplete(a, c, info)
 		if err != nil {
 			return nil, err
@@ -95,7 +100,13 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 				break
 			}
 		}
-		time.Sleep(time.Second * 1)
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-requestContext.Done():
+			timer.Stop()
+			return nil, requestContext.Err()
+		case <-timer.C:
+		}
 	}
 	// 发送获取消息请求
 	return getChatDetail(a, c, info)

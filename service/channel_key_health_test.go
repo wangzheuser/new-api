@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +40,29 @@ func setupMultiKeyHealthRedis(t *testing.T) *miniredis.Miniredis {
 		common.AutomaticDisableChannelEnabled = previousAutoDisableEnabled
 	})
 	return server
+}
+
+type channelKeyConcurrencyAfterProcessHook struct {
+	afterProcess func(context.Context, redis.Cmder) error
+}
+
+func (channelKeyConcurrencyAfterProcessHook) BeforeProcess(ctx context.Context, _ redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (hook channelKeyConcurrencyAfterProcessHook) AfterProcess(ctx context.Context, cmd redis.Cmder) error {
+	if hook.afterProcess != nil {
+		return hook.afterProcess(ctx, cmd)
+	}
+	return nil
+}
+
+func (channelKeyConcurrencyAfterProcessHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (channelKeyConcurrencyAfterProcessHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	return nil
 }
 
 // createMultiKeyHealthChannel persists a deterministic two-key channel.
@@ -284,4 +309,305 @@ func TestEffectiveMultiKeyAutoDisableOverride(t *testing.T) {
 	assert.Equal(t, "408,429", setting.TemporaryStatusCodes)
 	assert.Equal(t, "401,403", setting.PersistentStatusCodes)
 	assert.Equal(t, 30, setting.TemporaryDisableMinutes)
+}
+
+func TestAcquireChannelKeyConcurrencyCleansMemberWhenReplyFails(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	ctx := context.Background()
+	const channelID = 509
+	const key = "reply-failure-key"
+	redisKey := "newapi:channel-key-concurrency:v1:{509}:" + MultiKeyFingerprint(key)
+	replyErr := errors.New("simulated Redis reply failure")
+	luaExecuted := make(chan struct{}, 1)
+	common.RDB.AddHook(channelKeyConcurrencyAfterProcessHook{afterProcess: func(_ context.Context, cmd redis.Cmder) error {
+		if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && cmd.Err() == nil {
+			luaExecuted <- struct{}{}
+			return replyErr
+		}
+		return nil
+	}})
+
+	lease, acquired, err := AcquireChannelKeyConcurrency(ctx, channelID, key, 1)
+	require.ErrorIs(t, err, replyErr)
+	require.Nil(t, lease)
+	assert.False(t, acquired)
+	select {
+	case <-luaExecuted:
+	default:
+		t.Fatal("Redis Lua command did not execute before its reply failed")
+	}
+
+	count, err := common.RDB.ZCard(ctx, redisKey).Result()
+	require.NoError(t, err)
+	assert.Zero(t, count)
+}
+
+func TestChannelKeyConcurrencyReleaseDuringRenewDoesNotMarkLost(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	lease, acquired, err := AcquireChannelKeyConcurrency(context.Background(), 510, "release-during-renew", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(lease.Release)
+
+	renewEntered := make(chan struct{})
+	var enteredOnce sync.Once
+	common.RDB.AddHook(channelKeyConcurrencyAfterProcessHook{afterProcess: func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "eval" && cmd.Err() == nil {
+			enteredOnce.Do(func() { close(renewEntered) })
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}})
+
+	renewedResult := make(chan bool, 1)
+	renewError := make(chan error, 1)
+	go func() {
+		renewed, err := lease.renew()
+		renewedResult <- renewed
+		renewError <- err
+	}()
+	select {
+	case <-renewEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("renew Lua did not reach the synchronized in-flight point")
+	}
+
+	lease.Release()
+	assert.False(t, <-renewedResult)
+	require.ErrorIs(t, <-renewError, context.Canceled)
+	assert.False(t, lease.Lost())
+}
+
+func TestAcquireChannelKeyConcurrencyEnforcesLimitAndRelease(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+
+	const attempts = 12
+	start := make(chan struct{})
+	leases := make(chan *ChannelKeyConcurrencyLease, attempts)
+	errs := make(chan error, attempts)
+	var workers sync.WaitGroup
+	for range attempts {
+		workers.Go(func() {
+			<-start
+			lease, acquired, err := AcquireChannelKeyConcurrency(context.Background(), 501, "shared-key", 1)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if acquired {
+				leases <- lease
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	close(leases)
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	var active []*ChannelKeyConcurrencyLease
+	for lease := range leases {
+		active = append(active, lease)
+	}
+	require.Len(t, active, 1)
+	active[0].Release()
+	active[0].Release()
+
+	reacquired, acquired, err := AcquireChannelKeyConcurrency(context.Background(), 501, "shared-key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, reacquired)
+	reacquired.Release()
+}
+
+func TestAcquireChannelKeyConcurrencyCleansExpiredMembers(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	ctx := context.Background()
+
+	expired, acquired, err := AcquireChannelKeyConcurrency(ctx, 502, "key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NoError(t, common.RDB.ZAdd(ctx, expired.key, &redis.Z{
+		Score:  float64(time.Now().Add(-time.Second).UnixMilli()),
+		Member: expired.member,
+	}).Err())
+
+	current, acquired, err := AcquireChannelKeyConcurrency(ctx, 502, "key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, current)
+	t.Cleanup(expired.Release)
+	t.Cleanup(current.Release)
+
+	count, err := common.RDB.ZCard(ctx, current.key).Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), count)
+}
+
+func TestAcquireChannelKeyConcurrencyNoopAndRedisNil(t *testing.T) {
+	previousClient := common.RDB
+	common.RDB = nil
+	t.Cleanup(func() { common.RDB = previousClient })
+
+	for _, limit := range []int{0, -1} {
+		lease, acquired, err := AcquireChannelKeyConcurrency(context.Background(), 503, "key", limit)
+		require.NoError(t, err)
+		require.True(t, acquired)
+		require.NotNil(t, lease)
+		require.NotNil(t, lease.Context())
+		lease.Release()
+	}
+
+	lease, acquired, err := AcquireChannelKeyConcurrency(context.Background(), 503, "key", 1)
+	assert.Nil(t, lease)
+	assert.False(t, acquired)
+	require.ErrorContains(t, err, "Redis client is not initialized")
+}
+
+func TestAcquireChannelKeyConcurrencySeparatesFingerprintedKeys(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	ctx := context.Background()
+
+	first, acquired, err := AcquireChannelKeyConcurrency(ctx, 504, "key-a", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	second, acquired, err := AcquireChannelKeyConcurrency(ctx, 504, "key-b", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	third, acquired, err := AcquireChannelKeyConcurrency(ctx, 505, "key-a", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, first)
+	require.NotNil(t, second)
+	require.NotNil(t, third)
+	first.Release()
+	second.Release()
+	third.Release()
+}
+
+func TestAcquireChannelKeyConcurrencyCancelsContextWhenLeaseMemberIsLost(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	ctx := context.Background()
+
+	lease, acquired, err := AcquireChannelKeyConcurrency(ctx, 505, "key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NoError(t, common.RDB.ZRem(ctx, lease.key, lease.member).Err())
+
+	renewed, err := lease.renew()
+	require.NoError(t, err)
+	require.False(t, renewed)
+	require.ErrorIs(t, lease.Context().Err(), context.Canceled)
+	lease.Release()
+}
+
+func TestSelectChannelKeyWithConcurrencyFallsBackToAnotherKey(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	db := setupChannelSelectProtocolTestDB(t)
+	channel := createMultiKeyHealthChannel(t, db, constant.MultiKeyModePolling)
+	channel.ChannelInfo.KeyConcurrencyLimit = 1
+	require.NoError(t, db.Model(channel).Update("channel_info", channel.ChannelInfo).Error)
+
+	occupied, acquired, err := AcquireChannelKeyConcurrency(context.Background(), channel.Id, "KEY_A", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(occupied.Release)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	key, index, apiErr := SelectChannelKeyWithConcurrencyForRequest(c, channel, "MODEL_X", nil, nil)
+	require.Nil(t, apiErr)
+	assert.Equal(t, "KEY_B", key)
+	assert.Equal(t, 1, index)
+	assert.False(t, ChannelKeyConcurrencyBusy(c))
+
+	selected := TakeChannelKeyConcurrencyLease(c)
+	require.NotNil(t, selected)
+	t.Cleanup(selected.Release)
+}
+
+func TestSelectChannelKeyWithConcurrencyReturnsRetryableBusyWithoutDisabling(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	autoBan := 1
+	channel := &model.Channel{Id: 506, Key: "single-key", AutoBan: &autoBan, ChannelInfo: model.ChannelInfo{KeyConcurrencyLimit: 1}}
+	occupied, acquired, err := AcquireChannelKeyConcurrency(context.Background(), channel.Id, channel.Key, 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(occupied.Release)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	_, _, apiErr := SelectChannelKeyWithConcurrencyForRequest(c, channel, "MODEL_X", nil, nil)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCode(ErrorCodeChannelKeyConcurrencyBusy), apiErr.GetErrorCode())
+	assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+	assert.Equal(t, "1", c.Writer.Header().Get("Retry-After"))
+	assert.True(t, ChannelKeyConcurrencyBusy(c))
+	assert.False(t, ShouldDisableChannel(apiErr))
+	assert.False(t, ShouldRetryRelayError(c, apiErr, 1))
+}
+
+func TestChannelKeyConcurrencyRequestContextFollowsSubmissionOwner(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	lease, acquired, err := AcquireChannelKeyConcurrency(context.Background(), 507, "key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(lease.Release)
+
+	clientContext, disconnectClient := context.WithCancel(context.Background())
+	defer disconnectClient()
+	submissionContext, cancelSubmission := context.WithCancel(context.WithoutCancel(clientContext))
+	defer cancelSubmission()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/task", nil).WithContext(submissionContext)
+	c.Set(channelKeyConcurrencyRequestLeaseKey, lease)
+	upstreamContext := ChannelKeyConcurrencyRequestContext(c)
+
+	transferredLease := TakeChannelKeyConcurrencyLease(c)
+	require.Same(t, lease, transferredLease)
+	ReleaseChannelKeyConcurrencyLease(c)
+	assert.NoError(t, upstreamContext.Err())
+	assert.False(t, ChannelKeyConcurrencyLeaseActive(c))
+
+	blockedLease, acquired, err := AcquireChannelKeyConcurrency(context.Background(), 507, "key", 1)
+	require.NoError(t, err)
+	if acquired {
+		require.NotNil(t, blockedLease)
+		blockedLease.Release()
+	}
+	assert.False(t, acquired, "request cleanup after Take must leave the transferred slot held")
+
+	disconnectClient()
+	assert.NoError(t, upstreamContext.Err())
+	cancelSubmission()
+	require.Eventually(t, func() bool { return upstreamContext.Err() != nil }, time.Second, time.Millisecond)
+}
+
+func TestChannelKeyConcurrencyRequestContextCancelsWhenTransferredLeaseIsLost(t *testing.T) {
+	setupMultiKeyHealthRedis(t)
+	ctx := context.Background()
+	lease, acquired, err := AcquireChannelKeyConcurrency(ctx, 508, "key", 1)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(lease.Release)
+
+	submissionContext, cancelSubmission := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelSubmission()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(submissionContext)
+	c.Set(channelKeyConcurrencyRequestLeaseKey, lease)
+	upstreamContext := ChannelKeyConcurrencyRequestContext(c)
+	transferredLease := TakeChannelKeyConcurrencyLease(c)
+	require.Same(t, lease, transferredLease)
+	ReleaseChannelKeyConcurrencyLease(c)
+	assert.NoError(t, upstreamContext.Err())
+
+	require.NoError(t, common.RDB.ZRem(ctx, lease.key, lease.member).Err())
+	_, err = transferredLease.renew()
+	require.NoError(t, err)
+	require.True(t, transferredLease.Lost())
+	require.Eventually(t, func() bool { return upstreamContext.Err() != nil }, time.Second, time.Millisecond)
 }

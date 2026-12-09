@@ -32,6 +32,7 @@ export const channelInfoSchema = z.object({
   multi_key_disabled_time: z.record(z.string(), z.number()).optional(),
   multi_key_polling_index: z.number().default(0),
   multi_key_mode: z.enum(['random', 'polling']).default('random'),
+  key_concurrency_limit: z.number().int().min(0).max(1_000_000).default(0),
 })
 
 export type ChannelInfo = z.infer<typeof channelInfoSchema>
@@ -71,6 +72,7 @@ export const channelSchema = z.object({
     multi_key_size: 0,
     multi_key_polling_index: 0,
     multi_key_mode: 'random',
+    key_concurrency_limit: 0,
   }),
   settings: z.string().default('{}'), // other_settings JSON
   temporary_auto_disable: z
@@ -94,6 +96,10 @@ export const channelSchema = z.object({
 })
 
 export type Channel = z.infer<typeof channelSchema>
+
+export type ChannelWritePayload = Omit<Partial<Channel>, 'channel_info'> & {
+  channel_info?: Partial<ChannelInfo>
+}
 
 // ============================================================================
 // Channel Settings Types
@@ -330,7 +336,7 @@ export interface ChannelProtocolProbeResponse extends ChannelTestResponse {
 
 export interface ChannelNativeProbeDraft {
   channel_id?: number
-  channel: Partial<Channel>
+  channel: ChannelWritePayload
 }
 
 export interface ChannelNativeProbeRequest extends ChannelNativeProbeDraft {
@@ -602,10 +608,10 @@ export interface AddChannelRequest {
   mode: 'single' | 'batch' | 'multi_to_single'
   multi_key_mode?: 'random' | 'polling'
   batch_add_set_key_prefix_2_name?: boolean
-  channel: Partial<Channel>
+  channel: ChannelWritePayload
 }
 
-export type UpdateChannelRequest = Partial<Channel> & {
+export type UpdateChannelRequest = ChannelWritePayload & {
   key_mode?: 'append' | 'replace'
   multi_key_mode?: 'random' | 'polling'
 }

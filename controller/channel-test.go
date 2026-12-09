@@ -326,6 +326,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, op
 	c.Set("group", group)
 	common.SetContextKey(c, constant.ContextKeyIsStream, options.isStream)
 
+	defer service.ReleaseChannelKeyConcurrencyLease(c)
 	setupChannel := channel
 	if directNativeProbe {
 		channelCopy := *channel
