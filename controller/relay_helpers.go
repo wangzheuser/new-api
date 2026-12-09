@@ -24,6 +24,9 @@ func finalizeResponseOverride(c *gin.Context, relayInfo *relaycommon.RelayInfo) 
 	}
 	if err := buffer.Commit(c); err != nil {
 		common.SysError(fmt.Sprintf("failed to commit buffered relay response: %s", err.Error()))
+		if buffer.Strict {
+			return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
+		}
 	}
 	return nil
 }

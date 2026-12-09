@@ -708,7 +708,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			if reason, _ := info.StreamStatus.End(); textBody != nil && (reason == common.StreamEndReasonTimeout || isTransportTimeout(err)) {
 				textBody.recordTimeout()
 			}
-			if info.IsStream {
+			if info.IsStream && !info.BufferResponse {
 				// A connected or untraced transport may already have submitted the request.
 				options = append(options, types.ErrOptionWithSkipRetry())
 			}

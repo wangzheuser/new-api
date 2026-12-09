@@ -3,10 +3,12 @@ package common
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -58,11 +60,13 @@ type ResponseOverrideDecision struct {
 	ClientError          *types.NewAPIError `json:"-"`
 }
 
-// ResponseOverrideBuffer delays one non-streaming response until response
-// override rules have been evaluated.
+// ResponseOverrideBuffer stages one candidate until response rules or the
+// complete-attempt policy allow it to reach the client.
 type ResponseOverrideBuffer struct {
 	gin.ResponseWriter
+	Strict bool
 
+	writeError error
 	mu         sync.Mutex
 	context    *gin.Context
 	info       *RelayInfo
@@ -80,24 +84,37 @@ func StartResponseOverrideBuffer(c *gin.Context, info *RelayInfo) {
 		info.ResponseOverride = nil
 		info.ResponseSemantics = ResponseSemantics{}
 	}
-	if c == nil || c.Writer == nil || info == nil || info.ChannelMeta == nil ||
-		!isConversationCaptureEligible(info) || !HasResponseOverride(info.ChannelMeta.ParamOverride) {
+	if c == nil || c.Writer == nil || info == nil {
 		if c != nil {
 			c.Set(responseOverrideBufferContextKey, nil)
 		}
 		return
 	}
 
-	info.ResponseOverride = newResponseOverrideDecision(info.ChannelMeta)
-	if info.IsStream {
-		info.ResponseOverride.NotAppliedReason = ResponseOverrideNotAppliedStreaming
-		info.ResponseOverride.Semantics = info.ResponseSemantics
+	configured := info.ChannelMeta != nil && isConversationCaptureEligible(info) &&
+		HasResponseOverride(info.ChannelMeta.ParamOverride)
+	if configured {
+		info.ResponseOverride = newResponseOverrideDecision(info.ChannelMeta)
+		if info.IsStream {
+			info.ResponseOverride.NotAppliedReason = ResponseOverrideNotAppliedStreaming
+			info.ResponseOverride.Semantics = info.ResponseSemantics
+		}
+	}
+	if !info.BufferResponse && (!configured || info.IsStream) {
 		c.Set(responseOverrideBufferContextKey, nil)
 		return
+	}
+	if info.BufferResponse {
+		if info.StreamStatus == nil {
+			info.StreamStatus = NewStreamStatus()
+		}
+		info.StreamStatus.SetResponseBuffered(true)
+		info.StreamStatus.SetRetryCommitPolicy(StreamRetryCommitPolicyPayload)
 	}
 
 	buffer := &ResponseOverrideBuffer{
 		ResponseWriter: c.Writer,
+		Strict:         info.BufferResponse,
 		context:        c,
 		info:           info,
 		header:         cloneResponseHeader(c.Writer.Header()),
@@ -228,10 +245,24 @@ func (b *ResponseOverrideBuffer) Write(data []byte) (int, error) {
 		b.mu.Unlock()
 		return writer.Write(data)
 	}
+	if b.writeError != nil {
+		err := b.writeError
+		b.mu.Unlock()
+		return 0, err
+	}
 	if !b.written {
 		b.written = true
 	}
-	if len(b.body)+len(data) > maxResponseOverrideBufferBytes {
+	if len(data) > maxResponseOverrideBufferBytes-len(b.body) {
+		if b.Strict {
+			b.writeError = types.NewErrorWithStatusCode(
+				fmt.Errorf("response buffer exceeded %d bytes", maxResponseOverrideBufferBytes),
+				types.ErrorCode("response_buffer_limit_exceeded"), http.StatusInternalServerError, types.ErrOptionWithSkipRetry(),
+			)
+			err := b.writeError
+			b.mu.Unlock()
+			return 0, err
+		}
 		if b.info != nil && b.info.ResponseOverride != nil {
 			b.info.ResponseOverride.NotAppliedReason = ResponseOverrideNotAppliedBufferLimit
 			b.info.ResponseOverride.Semantics = b.info.ResponseSemantics
@@ -255,11 +286,101 @@ func (b *ResponseOverrideBuffer) WriteString(data string) (int, error) {
 // Flush releases an unexpectedly streaming response and otherwise keeps the
 // non-streaming candidate uncommitted.
 func (b *ResponseOverrideBuffer) Flush() {
-	if b == nil || !b.shouldReleaseForStreaming() {
+	if b == nil {
 		return
 	}
-	_ = b.release(true, false)
+	if b.Strict {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.released {
+			b.ResponseWriter.Flush()
+		} else if b.shouldMarkStreaming() {
+			b.flushStreamHeaders()
+		}
+		return
+	}
+	if b.shouldReleaseForStreaming() {
+		_ = b.release(true, false)
+		b.ResponseWriter.Flush()
+	}
+}
+
+// flushStreamHeaders exposes only the shared SSE transport headers, never candidate headers.
+// The caller holds b.mu and the stream writer lock used by normal SSE writes.
+func (b *ResponseOverrideBuffer) flushStreamHeaders() {
+	header := b.ResponseWriter.Header()
+	header.Del("Content-Length")
+	header.Set("Content-Type", "text/event-stream")
+	header.Set("Cache-Control", "no-cache, no-transform")
+	header.Set("Connection", "keep-alive")
+	header.Set("Transfer-Encoding", "chunked")
+	header.Set("X-Accel-Buffering", "no")
 	b.ResponseWriter.Flush()
+	if b.info != nil {
+		b.info.StreamStatus.MarkAppHTTPCommitted()
+	}
+}
+
+// WritePing bypasses the candidate while preserving normal ping error and flush behavior.
+// PingData already holds the request's shared stream writer lock.
+func (b *ResponseOverrideBuffer) WritePing() (err error) {
+	if b == nil || b.ResponseWriter == nil {
+		return fmt.Errorf("context or writer is nil")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("flush panic recovered: %v", recovered)
+		}
+	}()
+	if b.context != nil && b.context.Request != nil && b.context.Request.Context().Err() != nil {
+		return fmt.Errorf("request context done: %w", b.context.Request.Context().Err())
+	}
+	if b.Strict && !b.released {
+		b.flushStreamHeaders()
+	}
+	data := []byte(": PING\n\n")
+	n, writeErr := b.ResponseWriter.Write(data)
+	if writeErr == nil && n != len(data) {
+		writeErr = io.ErrShortWrite
+	}
+	if writeErr != nil {
+		return fmt.Errorf("write ping data failed: %w", writeErr)
+	}
+	b.ResponseWriter.Flush()
+	return nil
+}
+
+// Unwrap lets the normal ping deadline reach the real transport through the buffer.
+func (b *ResponseOverrideBuffer) Unwrap() http.ResponseWriter {
+	writer := b.ResponseWriter
+	if capture, ok := writer.(*conversationCaptureWriter); ok {
+		writer = capture.ResponseWriter
+	}
+	return writer
+}
+
+// RecordError preserves the first candidate write or settlement-snapshot error.
+func (b *ResponseOverrideBuffer) RecordError(err error) {
+	if b == nil || err == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.writeError == nil {
+		b.writeError = err
+	}
+	b.mu.Unlock()
+}
+
+// Error returns the first saved candidate or commit error.
+func (b *ResponseOverrideBuffer) Error() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.writeError
 }
 
 // Hijack delegates connection takeover to the wrapped Gin writer.
@@ -343,6 +464,9 @@ func (b *ResponseOverrideBuffer) Evaluate(upstreamStatusCode int) *ResponseOverr
 		return nil
 	}
 	if err := finishFinalResponseWriter(b.context, true); err != nil {
+		if b.Strict {
+			b.RecordError(err)
+		}
 		decision := b.info.ResponseOverride
 		decision.Evaluated = true
 		decision.NotAppliedReason = ResponseOverrideNotAppliedConfigError
@@ -351,6 +475,13 @@ func (b *ResponseOverrideBuffer) Evaluate(upstreamStatusCode int) *ResponseOverr
 	}
 
 	b.mu.Lock()
+	if b.Strict && b.shouldMarkStreaming() {
+		b.mu.Unlock()
+		decision := b.info.ResponseOverride
+		decision.NotAppliedReason = ResponseOverrideNotAppliedStreaming
+		decision.Semantics = b.info.ResponseSemantics
+		return decision
+	}
 	statusCode := b.statusCode
 	header := cloneResponseHeader(b.header)
 	body := append([]byte(nil), b.body...)
@@ -402,14 +533,20 @@ func (b *ResponseOverrideBuffer) Commit(c *gin.Context) error {
 	if b == nil {
 		return nil
 	}
-	if b.info != nil && b.info.ResponseOverride != nil && !b.info.ResponseOverride.Evaluated {
+	if b.info != nil && b.info.ResponseOverride != nil && !b.info.ResponseOverride.Evaluated && !b.shouldMarkStreaming() {
 		b.info.ResponseOverride.NotAppliedReason = ResponseOverrideNotAppliedNotEvaluated
 		b.info.ResponseOverride.CandidateStatusCode = b.Status()
 		b.info.ResponseOverride.ClientStatusCode = b.Status()
 		b.info.ResponseOverride.Semantics = b.info.ResponseSemantics
 	}
+	if b.Error() != nil {
+		_ = finishFinalResponseWriter(c, false)
+		return b.release(false, false)
+	}
 	if err := finishFinalResponseWriter(c, true); err != nil {
-		return err
+		b.RecordError(err)
+		_ = b.release(false, false)
+		return b.Error()
 	}
 	return b.release(true, false)
 }
@@ -421,7 +558,9 @@ func (b *ResponseOverrideBuffer) Discard(c *gin.Context) {
 	}
 	_ = finishFinalResponseWriter(c, false)
 	_ = b.release(false, false)
-	clearDiscardedResponseHeaders(b.ResponseWriter.Header())
+	if !b.Strict {
+		clearDiscardedResponseHeaders(b.ResponseWriter.Header())
+	}
 }
 
 // MarkRelayError records why an unevaluated candidate was discarded.
@@ -434,7 +573,7 @@ func (b *ResponseOverrideBuffer) MarkRelayError() {
 }
 
 func (b *ResponseOverrideBuffer) shouldReleaseForStreaming() bool {
-	if b == nil {
+	if b == nil || b.Strict {
 		return false
 	}
 	b.mu.Lock()
@@ -448,38 +587,73 @@ func (b *ResponseOverrideBuffer) shouldReleaseForStreaming() bool {
 func (b *ResponseOverrideBuffer) release(commit, flush bool) error {
 	b.mu.Lock()
 	if b.released {
+		err := b.writeError
 		b.mu.Unlock()
-		return nil
+		return err
 	}
 	b.released = true
 	statusCode := b.statusCode
 	header := cloneResponseHeader(b.header)
-	body := append([]byte(nil), b.body...)
+	body := b.body
 	written := b.written
+	streaming := b.shouldMarkStreaming()
+	commit = commit && b.writeError == nil
 	b.mu.Unlock()
 
-	if commit && b.info != nil && b.info.ResponseOverride != nil && b.shouldMarkStreaming() {
+	if commit && b.info != nil && b.info.ResponseOverride != nil && streaming {
 		decision := b.info.ResponseOverride
 		decision.NotAppliedReason = ResponseOverrideNotAppliedStreaming
 		decision.Semantics = b.info.ResponseSemantics
 	}
 	restoreResponseOverrideWriter(b.context, b)
-	if !commit {
-		return nil
-	}
-	replaceResponseHeader(b.ResponseWriter.Header(), header)
-	if written || len(body) > 0 {
-		b.ResponseWriter.WriteHeader(statusCode)
-	}
-	if len(body) > 0 {
-		if _, err := b.ResponseWriter.Write(body); err != nil {
-			return err
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	var err error
+	if commit && b.context != nil && b.context.Request != nil {
+		if requestErr := b.context.Request.Context().Err(); requestErr != nil {
+			commit = false
+			err = requestErr
+			b.writeError = requestErr
 		}
 	}
-	if flush {
+	if commit {
+		replaceResponseHeader(b.ResponseWriter.Header(), header)
+		if written || len(body) > 0 {
+			b.ResponseWriter.WriteHeader(statusCode)
+		}
+		if len(body) > 0 {
+			n, err = b.ResponseWriter.Write(body)
+			if err == nil && n != len(body) {
+				err = io.ErrShortWrite
+			}
+			if b.writeError == nil {
+				b.writeError = err
+			}
+		}
+	}
+	if b.Strict && b.info != nil && b.info.StreamStatus != nil {
+		status := b.info.StreamStatus
+		status.mu.Lock()
+		status.responseBuffered = false
+		if n > 0 {
+			if status.clientFirstPayloadAt.IsZero() {
+				status.clientFirstPayloadAt = time.Now()
+			}
+			status.clientPayloadCommitted = true
+			status.appHTTPCommitted = true
+			status.errorFrameWritten = status.errorFrameWritten || status.candidateErrorFrame
+		}
+		status.candidateErrorFrame = false
+		status.mu.Unlock()
+		if err != nil {
+			status.SetEndReason(StreamEndReasonClientGone, err)
+		}
+	}
+	if commit && err == nil && (flush || b.Strict && streaming) {
 		b.ResponseWriter.Flush()
 	}
-	return nil
+	return b.writeError
 }
 
 func (b *ResponseOverrideBuffer) shouldMarkStreaming() bool {

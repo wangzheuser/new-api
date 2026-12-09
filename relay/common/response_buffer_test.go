@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -338,4 +339,25 @@ func newResponseOverrideBufferTestContext(t *testing.T, override map[string]inte
 	}
 	StartResponseOverrideBuffer(c, info)
 	return c, recorder, info
+}
+
+func TestResponseOverrideBufferCommitSkipsCanceledRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	requestContext, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil).WithContext(requestContext)
+	info := &RelayInfo{BufferResponse: true, IsStream: true, StreamStatus: NewStreamStatus()}
+	StartResponseOverrideBuffer(c, info)
+	buffer := CurrentResponseOverrideBuffer(c)
+	require.NotNil(t, buffer)
+
+	_, err := c.Writer.Write([]byte("candidate"))
+	require.NoError(t, err)
+	cancel()
+
+	require.ErrorIs(t, buffer.Commit(c), context.Canceled)
+	assert.Empty(t, recorder.Body.String())
+	assert.False(t, info.StreamStatus.ClientPayloadIsCommitted())
 }

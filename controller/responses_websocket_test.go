@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -572,14 +571,8 @@ func TestResponsesInterruptedStreamHealth(t *testing.T) {
 				response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 				require.NoError(t, err)
 				if scenario == "sse client cancel" {
-					reader := bufio.NewReader(response.Body)
-					for {
-						line, err := reader.ReadString('\n')
-						require.NoError(t, err)
-						if strings.Contains(line, "response.output_text.delta") {
-							break
-						}
-					}
+					// Only shared SSE headers are visible while the candidate is staged.
+					assert.Equal(t, "text/event-stream", response.Header.Get("Content-Type"))
 					cancel()
 				} else {
 					_, err = io.Copy(io.Discard, response.Body)
@@ -593,7 +586,11 @@ func TestResponsesInterruptedStreamHealth(t *testing.T) {
 				}
 			}
 			fixture.closeAndWait(t)
-			assertResponsesWSAccounting(t, fixture, []int{1000})
+			var quotas []int
+			if scenario == "websocket timeout" {
+				quotas = []int{1000}
+			}
+			assertResponsesWSAccounting(t, fixture, quotas)
 			if scenario == "sse client cancel" {
 				keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
 				require.NoError(t, err)
@@ -1049,7 +1046,13 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, response.Body.Close())
 					assert.Equal(t, http.StatusOK, response.StatusCode)
-					assert.Contains(t, string(body), terminal)
+					if tc.failed {
+						assert.Contains(t, string(body), `"type":"error"`)
+						assert.NotContains(t, string(body), `"id":"first"`)
+						assert.NotContains(t, string(body), "response.output_text.delta")
+					} else {
+						assert.Contains(t, string(body), terminal)
+					}
 				} else {
 					require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","stream_id":"planner","model":"ws-billing","input":"hi","max_output_tokens":1}`)))
 					for _, expected := range events {
@@ -1059,6 +1062,9 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 					}
 				}
 				quotas := []int{1000}
+				if tc.failed && transport == "http-sse" {
+					quotas = nil // Discarded HTTP candidates are refunded, unlike delivered WebSocket frames.
+				}
 				if tc.failed {
 					// The first terminal must complete settlement and middleware before
 					// admitting this immediately following request.
@@ -1079,7 +1085,7 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 				var other map[string]any
 				require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
 				stream := other["stream_status"].(map[string]any)
-				if tc.failed {
+				if tc.failed && transport == "websocket" {
 					assert.Equal(t, "error", stream["status"])
 					assert.Equal(t, "failed", stream["response_status"])
 				} else {
@@ -1091,7 +1097,10 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 					}
 				}
 				assert.NotContains(t, logs[0].Other, "sensitive upstream detail")
-				expectedRequests := int64(len(quotas))
+				expectedRequests := int64(1)
+				if tc.failed {
+					expectedRequests++
+				}
 				if tc.ignored {
 					expectedRequests--
 				}

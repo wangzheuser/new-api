@@ -293,6 +293,24 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, rawExtraContent any) {
+	if deferBufferedBilling(ctx, relayInfo, usage, func(snapshot *dto.Usage) error {
+		PostAudioConsumeQuota(ctx, relayInfo, snapshot, rawExtraContent)
+		if relayInfo.BillingSettlementState == "failed" {
+			return fmt.Errorf("audio billing settlement failed: %s", relayInfo.BillingSettlementError)
+		}
+		return nil
+	}) {
+		return
+	}
+	if relayInfo != nil && relayInfo.IsStream && relayInfo.StreamStatus != nil {
+		if relayInfo.StreamStatus.GetBillingFinalization() == "" {
+			relayInfo.StreamStatus.SetBillingFinalization(relaycommon.BillingSettled)
+		}
+		if relayInfo.StreamStatus.GetBillingFinalization() == relaycommon.BillingRefunded ||
+			!relayInfo.StreamStatus.TryBeginBillingApplication() {
+			return
+		}
+	}
 	if usage == nil {
 		usage = &dto.Usage{}
 	}
@@ -383,6 +401,9 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
+		if relayInfo.IsStream && relayInfo.StreamStatus != nil {
+			relayInfo.StreamStatus.MarkBillingFailed()
+		}
 		logger.LogError(ctx, "error settling billing: "+err.Error())
 		if extraContent == "" {
 			extraContent = "计费结算失败，保留预扣待对账"

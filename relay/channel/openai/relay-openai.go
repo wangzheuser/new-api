@@ -166,7 +166,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			var upstreamResponse dto.SimpleResponse
 			if common.UnmarshalJsonStr(data, &upstreamResponse) == nil {
 				if upstreamError := upstreamResponse.GetOpenAIError(); upstreamError != nil {
-					streamErr = types.WithOpenAIError(*upstreamError, http.StatusBadGateway, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUpstreamStatusCode(resp.StatusCode), types.ErrOptionWithUpstreamRetryAfter(resp.Header.Get("Retry-After")))
+					options := []types.NewAPIErrorOptions{types.ErrOptionWithUpstreamStatusCode(resp.StatusCode), types.ErrOptionWithUpstreamRetryAfter(resp.Header.Get("Retry-After"))}
+					if !info.BufferResponse {
+						options = append(options, types.ErrOptionWithSkipRetry())
+					}
+					streamErr = types.WithOpenAIError(*upstreamError, http.StatusBadGateway, options...)
 					sr.StopWithTerminal("error", "failed", streamErr)
 					return
 				}

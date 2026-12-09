@@ -125,9 +125,11 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if err := common.UnmarshalJsonStr(data, &errorResp); err == nil {
 			if oaiError := errorResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 				if failResponsesStream(fmt.Errorf("%s", oaiError.Message)) {
-					// The client got response.failed, so the request is never
-					// retried; the recorded error keeps the stream failed.
-					upstreamFailure = types.WithOpenAIError(*oaiError, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+					options := []types.NewAPIErrorOptions{}
+					if !info.BufferResponse {
+						options = append(options, types.ErrOptionWithSkipRetry())
+					}
+					upstreamFailure = types.WithOpenAIError(*oaiError, http.StatusInternalServerError, options...)
 					sr.Stop(upstreamFailure)
 					return
 				}
@@ -149,7 +151,11 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {
 			if failResponsesStream(err) {
-				upstreamFailure = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+				options := []types.NewAPIErrorOptions{}
+				if !info.BufferResponse {
+					options = append(options, types.ErrOptionWithSkipRetry())
+				}
+				upstreamFailure = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError, options...)
 				sr.Stop(upstreamFailure)
 				return
 			}
@@ -185,6 +191,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	if streamErr != nil {
 		return nil, streamErr
 	}
+	if info.BufferResponse && upstreamFailure != nil {
+		return nil, upstreamFailure
+	}
 	if statusErr := helper.StreamStatusError(c, info); statusErr != nil {
 		return nil, statusErr
 	}
@@ -207,6 +216,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	finalResults, err := service.FinalizeStreamResponse(c, info, state)
 	if err != nil {
 		if failResponsesStream(err) {
+			if info.BufferResponse && streamErr == nil {
+				return usage, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			}
 			return usage, streamErr
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)

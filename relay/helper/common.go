@@ -157,6 +157,9 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
+	if buffer := relaycommon.CurrentResponseOverrideBuffer(c); buffer != nil && buffer.Strict {
+		return buffer.WritePing()
+	}
 	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
 	}

@@ -404,6 +404,11 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) error {
+	if deferBufferedBilling(ctx, relayInfo, usage, func(snapshot *dto.Usage) error {
+		return PostTextConsumeQuota(ctx, relayInfo, snapshot, extraContent)
+	}) {
+		return nil
+	}
 	if relayInfo != nil && relayInfo.IsStream && relayInfo.StreamStatus != nil {
 		if relayInfo.StreamStatus.GetBillingFinalization() == "" {
 			relayInfo.StreamStatus.SetBillingFinalization(relaycommon.BillingSettled)
@@ -606,6 +611,9 @@ func textBillingFinalization(
 ) relaycommon.BillingFinalization {
 	if relayErr == nil {
 		return relaycommon.BillingSettled
+	}
+	if relayInfo != nil && relayInfo.BufferResponse {
+		return relaycommon.BillingRefunded
 	}
 	if relayInfo != nil && relayInfo.IsStream && relayInfo.StreamStatus != nil &&
 		relayInfo.StreamStatus.ClientPayloadIsCommitted() {

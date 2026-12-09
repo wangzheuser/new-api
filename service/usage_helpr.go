@@ -66,6 +66,44 @@ func EvaluateResponseOverrideBeforeSettlement(c *gin.Context, info *relaycommon.
 	return decision
 }
 
+// deferBufferedBilling retains one candidate's usage and pricing without touching the financial session.
+func deferBufferedBilling(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, settle func(*dto.Usage) error) bool {
+	buffer := relaycommon.CurrentResponseOverrideBuffer(ctx)
+	if info == nil || !info.BufferResponse || buffer == nil || !buffer.Strict {
+		return false
+	}
+	var snapshot *dto.Usage
+	if usage != nil {
+		data, err := common.Marshal(usage)
+		if err != nil {
+			buffer.RecordError(err)
+			return true
+		}
+		snapshot = &dto.Usage{}
+		if err := common.Unmarshal(data, snapshot); err != nil {
+			buffer.RecordError(err)
+			return true
+		}
+		snapshot.InputPolicyAdjusted = usage.InputPolicyAdjusted
+	}
+	modelName, billingModel := info.OriginModelName, info.BillingModelName
+	price, tiered := info.PriceData, info.TieredBillingSnapshot
+	price.ReplaceOtherRatios(info.PriceData.OtherRatios())
+	EvaluateResponseOverrideBeforeSettlement(ctx, info, snapshot, http.StatusOK)
+	info.DeferredBilling = func() error {
+		previousModel, previousBillingModel := info.OriginModelName, info.BillingModelName
+		previousPrice, previousTiered := info.PriceData, info.TieredBillingSnapshot
+		info.OriginModelName, info.BillingModelName = modelName, billingModel
+		info.PriceData, info.TieredBillingSnapshot = price, tiered
+		defer func() {
+			info.OriginModelName, info.BillingModelName = previousModel, previousBillingModel
+			info.PriceData, info.TieredBillingSnapshot = previousPrice, previousTiered
+		}()
+		return settle(snapshot)
+	}
+	return true
+}
+
 func ValidUsage(usage *dto.Usage) bool {
 	return usage != nil && (usage.PromptTokens != 0 || usage.CompletionTokens != 0)
 }

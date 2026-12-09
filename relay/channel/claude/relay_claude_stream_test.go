@@ -157,3 +157,28 @@ func TestClaudeConvertedStreamRequiresTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeResponsesStreamCandidateFailureRemainsRetryable(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	body := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","model":"MODEL_X","usage":{"input_tokens":2,"output_tokens":0}}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"private candidate"}}`,
+		`data: {"type":"error","error":{"type":"api_error","message":"upstream generation stopped"}}`,
+		``,
+	}, "\n")
+	ctx, recorder, info, response := newClaudeStreamFixture(body)
+	info.RelayFormat = types.RelayFormatOpenAIResponses
+	info.BufferResponse = true
+	relaycommon.StartResponseOverrideBuffer(ctx, info)
+
+	usage, relayErr := ClaudeResponsesStreamHandler(ctx, response, info)
+
+	require.NotNil(t, relayErr)
+	require.NotNil(t, usage)
+	assert.False(t, types.IsSkipRetryError(relayErr))
+	assert.True(t, info.StreamStatus.ErrorFrameIsWritten())
+	assert.Empty(t, recorder.Body.String())
+	relaycommon.CurrentResponseOverrideBuffer(ctx).Discard(ctx)
+}

@@ -68,7 +68,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 				break
 			}
 		}
-		if info.StreamStatus.ErrorFrameIsWritten() {
+		if info.StreamStatus.ErrorFrameIsWritten() && !info.BufferResponse {
 			return types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithClientErrorWritten())
 		}

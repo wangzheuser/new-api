@@ -176,6 +176,8 @@ type RelayInfo struct {
 	isFirstResponse          bool
 	//SendLastReasoningResponse bool
 	IsStream                 bool
+	BufferResponse           bool         // Stage the complete attempt before committing the client response.
+	DeferredBilling          func() error // Settlement snapshot for the current candidate only.
 	IsGeminiBatchEmbedding   bool
 	IsPlayground             bool
 	UsePrice                 bool
@@ -604,6 +606,12 @@ func (info *RelayInfo) resetAttemptState(c *gin.Context) {
 	info.InitialStreamRejection = nil
 	info.UpstreamRequestNotSent = false
 	info.TimeoutReplaySafe = nil
+	info.ProtocolEventWritten = false
+	info.DeferredBilling = nil
+	if info.BufferResponse && (info.StreamStatus == nil || !info.StreamStatus.ClientPayloadIsCommitted()) {
+		info.FirstResponseTime = info.StartTime.Add(-time.Second)
+		info.isFirstResponse = true
+	}
 	info.ProtocolEndpointMismatch = false
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
@@ -620,7 +628,8 @@ func (info *RelayInfo) resetAttemptState(c *gin.Context) {
 	}
 	// Response model declarations belong to one channel attempt only.
 	info.ResponseModel = nil
-	if info.IsStream && info.StreamStatus != nil && !info.StreamStatus.ClientPayloadIsCommitted() && !info.StreamStatus.ErrorFrameIsWritten() {
+	if (info.IsStream || info.BufferResponse) && info.StreamStatus != nil && !info.StreamStatus.ClientPayloadIsCommitted() &&
+		(info.BufferResponse || !info.StreamStatus.ErrorFrameIsWritten()) {
 		// Clear attempt-local terminal state; the request-level pinger, status object, and writer lock remain stable.
 		info.StreamStatus.PrepareRetryAttempt()
 	}
@@ -635,8 +644,9 @@ func (info *RelayInfo) resetAttemptState(c *gin.Context) {
 		return
 	}
 	for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
-		if tool != nil && !tool.Reported {
+		if tool != nil && (info.BufferResponse || !tool.Reported) {
 			tool.CallCount = 0
+			tool.Reported = false
 		}
 	}
 }

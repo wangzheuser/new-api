@@ -109,6 +109,12 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			relayInfo.StreamStatus.FinishFirstPayloadWait()
 			relayInfo.StopStreamPinger()
 		}
+		if relayInfo != nil && relayInfo.BufferResponse && newAPIError != nil {
+			relayInfo.DeferredBilling = nil
+			if buffer := relaycommon.CurrentResponseOverrideBuffer(c); buffer != nil {
+				buffer.Discard(c)
+			}
+		}
 		if newAPIError != nil && billingFinalizerArmed {
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		}
@@ -267,6 +273,10 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 		retryParam.ContextFallbackSourceID = relayInfo.ContextFallback.SourceChannelID
 		retryParam.ExcludedChannelIDs = map[int]struct{}{relayInfo.ContextFallback.SourceChannelID: {}}
 	}
+	// Buffer only the shared HTTP text-generation pipeline, never tasks or WebSocket sessions.
+	_, _, _, textRoute := service.ResolveClientTextProtocol(c.Request.URL.Path)
+	relayInfo.BufferResponse = textRoute && relayFormat != types.RelayFormatOpenAIRealtime && !relayInfo.IsChannelTest
+	c.Set("buffered_relay_response", relayInfo.BufferResponse)
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
 	relayStarted = true
@@ -279,6 +289,10 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 	protocolRetryKeyIndex := 0
 	protocolReplayChecked, protocolReplayable := false, false
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		if requestErr := c.Request.Context().Err(); requestErr != nil {
+			newAPIError = types.NewError(requestErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			return
+		}
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel := testChannel
 		var channelErr *types.NewAPIError
@@ -360,6 +374,19 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 		}
 
 		firstPayloadExpired := relayInfo.StreamStatus.FinishFirstPayloadWait()
+		// Join heartbeat writes before committing, discarding, or rebinding the attempt writer.
+		relayInfo.StopStreamPinger()
+		if relayInfo.BufferResponse {
+			if buffer := relaycommon.CurrentResponseOverrideBuffer(c); buffer != nil && buffer.Error() != nil {
+				newAPIError = types.NewError(buffer.Error(), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			}
+			if firstPayloadExpired {
+				newAPIError = types.NewErrorWithStatusCode(relaycommon.ErrFirstPayloadTimeout, types.ErrorCodeBadResponse, http.StatusGatewayTimeout)
+			}
+			if requestErr := c.Request.Context().Err(); requestErr != nil {
+				newAPIError = types.NewError(requestErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			}
+		}
 		if newAPIError == nil {
 			if observationKey != "" && relayInfo.ChannelRoutePlan != nil {
 				service.RecordProtocolObservation(observationKey, relayInfo.ChannelRoutePlan.UpstreamEndpointType, true)
@@ -379,15 +406,32 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 				return
 			}
 			clientResponseError = finalizeResponseOverride(c, relayInfo)
+			if relayInfo.BufferResponse {
+				if clientResponseError != nil && (relayInfo.ResponseOverride == nil || !relayInfo.ResponseOverride.Applied) {
+					newAPIError, clientResponseError = clientResponseError, nil
+					return
+				}
+				settle := relayInfo.DeferredBilling
+				relayInfo.DeferredBilling = nil
+				if settle != nil {
+					if settleErr := settle(); settleErr != nil {
+						newAPIError = types.NewError(settleErr, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+					}
+				}
+			}
 			return
 		}
-		if buffer := relaycommon.CurrentResponseOverrideBuffer(c); buffer != nil {
+		relayInfo.DeferredBilling = nil
+		buffer := relaycommon.CurrentResponseOverrideBuffer(c)
+		if buffer != nil {
 			buffer.MarkRelayError()
-			buffer.Discard(c)
 		} else {
 			_ = relaycommon.FinishFinalResponseWriter(c, false)
 		}
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
+			if buffer != nil {
+				buffer.Discard(c)
+			}
 			if relayInfo.StreamStatus != nil {
 				relayInfo.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, requestErr)
 			}
@@ -406,6 +450,9 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 		relayInfo.LastError = newAPIError
 		// Tests report this exact channel/key; callers retain their existing health policy.
 		if testChannel != nil {
+			if buffer != nil {
+				buffer.Discard(c)
+			}
 			break
 		}
 
@@ -417,8 +464,11 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 		if relayInfo.IsContextFallbackActive() && relayInfo.ContextFallback.RouteMode == dto.ContextFallbackModeSame {
 			decision = service.PolicyDecision{Action: "stop", Reason: "same_channel_context_fallback", Source: "system"}
 		}
-		// Endpoint and key rules may override status matching, but never a replay boundary.
-		allowFallback := decision.Action == "retry" || decision.Reason == "status_not_retryable"
+		endpointMismatch := (relayInfo.ProtocolEndpointMismatch || observationKey != "" && relayInfo.ProtocolEndpointRefused) &&
+			relayInfo.ChannelRoutePlan != nil &&
+			relayInfo.ChannelRoutePlan.RouteMode != hosttypes.ChannelRouteModeLegacy
+		// Explicit endpoint negotiation keeps its opt-in fallback; ordinary buffered failures follow status policy.
+		allowFallback := decision.Action == "retry" || decision.Reason == "status_not_retryable" && (!relayInfo.BufferResponse || endpointMismatch)
 		if allowFallback && relayInfo.ChannelRoutePlan != nil {
 			portableRequest, _ := service.TextReplaySafety(c)
 			endReason, _ := relayInfo.StreamStatus.End()
@@ -427,20 +477,20 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			timedOut := safe != nil || firstPayloadExpired || endReason == relaycommon.StreamEndReasonTimeout || service.IsUpstreamTimeoutStatus(upstreamStatus)
 			if !portableRequest {
 				allowFallback = false
-				if relayInfo.UpstreamRequestNotSent && decision.Action == "retry" {
+				if (relayInfo.UpstreamRequestNotSent || relayInfo.BufferResponse) && decision.Action == "retry" {
 					reconnectChannel = channel
 					decision = service.PolicyDecision{Action: "retry", Reason: "upstream_connect_retry", Source: "routing"}
+					if relayInfo.BufferResponse && !relayInfo.UpstreamRequestNotSent {
+						decision.Reason = "same_upstream_retry"
+					}
 				} else {
 					decision = service.PolicyDecision{Action: "stop", Reason: "provider_bound_state", Source: "routing"}
 				}
-			} else if timedOut && (safe == nil || !*safe) {
+			} else if !relayInfo.BufferResponse && timedOut && (safe == nil || !*safe) {
 				allowFallback = false
 				decision = service.PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
 			}
 		}
-		endpointMismatch := (relayInfo.ProtocolEndpointMismatch || observationKey != "" && relayInfo.ProtocolEndpointRefused) &&
-			relayInfo.ChannelRoutePlan != nil &&
-			relayInfo.ChannelRoutePlan.RouteMode != hosttypes.ChannelRouteModeLegacy
 		if firstPayloadExpired {
 			if decision.Action == "retry" && reconnectChannel == nil {
 				if retryParam.ExcludedChannelIDs == nil {
@@ -518,7 +568,13 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			recordRelayErrorLog(c, relayInfo, newAPIError, "", nil, true)
 		}
 		if decision.Action != "retry" {
+			if buffer != nil {
+				buffer.Discard(c)
+			}
 			break
+		}
+		if buffer != nil {
+			buffer.Discard(c)
 		}
 	}
 
@@ -625,6 +681,9 @@ func writeRelayErrorResponse(c *gin.Context, relayFormat types.RelayFormat, ws *
 	}
 	if relayFormat == types.RelayFormatOpenAIRealtime {
 		helper.WssError(c, ws, relayClientOpenAIError(newAPIError, relayInfo))
+		return
+	}
+	if relayInfo != nil && relayInfo.StreamStatus != nil && relayInfo.StreamStatus.ClientUnavailable() {
 		return
 	}
 
@@ -769,6 +828,9 @@ func decideHTTPRelayRetry(c *gin.Context, relayInfo *relaycommon.RelayInfo, open
 
 func retryBlockedByClientCommit(c *gin.Context, relayInfo *relaycommon.RelayInfo) bool {
 	if relayInfo != nil && relayInfo.IsStream && relayInfo.StreamStatus != nil {
+		if relayInfo.BufferResponse {
+			return relayInfo.StreamStatus.ClientUnavailable() || relayInfo.StreamStatus.ClientPayloadIsCommitted()
+		}
 		if relayInfo.ProtocolEventWritten {
 			return true
 		}

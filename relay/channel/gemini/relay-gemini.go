@@ -206,11 +206,38 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var imageCount int
 	var hasBillableUsageMetadata bool
 	var streamErr error
+	var streamErrorStatus int
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	var grounding geminiGroundingCounter
 	responseText := strings.Builder{}
+	info.StreamStatus.RequireTerminal()
 
-	if rejection := helper.ScanTextStream(c, resp, info, helper.StreamScannerOptions{}, func(data string, sr *helper.StreamResult) {
+	if rejection := helper.ScanTextStream(c, resp, info, helper.StreamScannerOptions{RequireExplicitTerminal: true}, func(data string, sr *helper.StreamResult) {
+		var geminiError dto.GeminiErrorResponse
+		if err := common.UnmarshalJsonStr(data, &geminiError); err == nil &&
+			(geminiError.Error.Code != 0 || geminiError.Error.Message != "" || geminiError.Error.Status != "") {
+			streamErrorStatus = geminiError.Error.Code
+			if streamErrorStatus < http.StatusBadRequest || streamErrorStatus > 599 {
+				switch geminiError.Error.Status {
+				case "RESOURCE_EXHAUSTED":
+					streamErrorStatus = http.StatusTooManyRequests
+				case "UNAVAILABLE":
+					streamErrorStatus = http.StatusServiceUnavailable
+				case "INTERNAL":
+					streamErrorStatus = http.StatusInternalServerError
+				default:
+					streamErrorStatus = http.StatusBadGateway
+				}
+			}
+			message := strings.TrimSpace(geminiError.Error.Message)
+			if message == "" {
+				message = geminiError.Error.Status
+			}
+			streamErr = fmt.Errorf("Gemini stream error (%s): %s", geminiError.Error.Status, message)
+			sr.StopWithTerminal("error", "failed", streamErr)
+			return
+		}
+
 		var geminiResponse dto.GeminiChatResponse
 		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
 			streamErr = fmt.Errorf("unmarshal Gemini stream response: %w", err)
@@ -232,6 +259,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 				info.PerformanceBusinessRejection = true
 			}
 			info.StreamStatus.MarkCompleted()
+			sr.MarkTerminal("finishReason", *candidate.FinishReason)
 		}
 
 		// Commit on every frame so a client abort keeps the queries seen so far.
@@ -268,7 +296,6 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}); rejection != nil {
 		return nil, rejection
 	}
-	info.StreamStatus.RequireTerminal()
 
 	if !hasBillableUsageMetadata {
 		if info.ReceivedResponseCount > 0 {
@@ -287,10 +314,13 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	if streamErr != nil {
-		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		if streamErrorStatus == 0 {
+			streamErrorStatus = http.StatusInternalServerError
+		}
+		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, streamErrorStatus)
 	}
-	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
-		logger.LogWarn(c, common.LogText("Gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
+	if streamError := helper.StreamStatusError(c, info); streamError != nil {
+		return usage, streamError
 	}
 
 	return usage, nil

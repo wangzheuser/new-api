@@ -103,6 +103,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
 		switch streamResponse.Type {
 		case "error", "response.error", "response.failed", "response.cancelled":
+			if info.StreamStatus != nil {
+				info.StreamStatus.TryMarkErrorFrameWritten()
+			}
 			oaiError := streamResponse.GetOpenAIError()
 			if oaiError == nil {
 				oaiError = &types.OpenAIError{
@@ -111,12 +114,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 					Code:    types.ErrorCodeBadResponse,
 				}
 			}
-			streamErr = types.WithOpenAIError(
-				*oaiError,
-				http.StatusBadGateway,
-				types.ErrOptionWithSkipRetry(),
-				types.ErrOptionWithClientErrorWritten(),
-			)
+			options := []types.NewAPIErrorOptions{}
+			if !info.BufferResponse {
+				options = append(options, types.ErrOptionWithSkipRetry(), types.ErrOptionWithClientErrorWritten())
+			}
+			streamErr = types.WithOpenAIError(*oaiError, http.StatusBadGateway, options...)
 			sr.StopWithTerminal(streamResponse.Type, "failed", streamErr)
 		case "response.completed", "response.incomplete", "response.done":
 			status := "completed"

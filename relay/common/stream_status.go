@@ -70,6 +70,9 @@ type StreamStatus struct {
 	appHTTPCommitted         bool
 	clientPayloadCommitted   bool
 	errorFrameWritten        bool
+	candidateErrorFrame      bool
+	responseBuffered         bool
+	responseBufferingUsed    bool
 	clientUnavailable        bool
 	streamPolicyVersion      string
 	retryCommitPolicy        StreamRetryCommitPolicy
@@ -82,7 +85,8 @@ type StreamStatus struct {
 	upstreamInputUsage       bool
 	upstreamOutputUsage      bool
 	partialUsageEstimated    bool
-	firstPayloadAt           time.Time
+	firstPayloadAt           time.Time // Candidate output stops the attempt timer.
+	clientFirstPayloadAt     time.Time // Real client output, retained across attempts.
 	firstPayloadTimer        *time.Timer
 	partialToolNameBytes     int64
 	partialToolArgumentBytes int64
@@ -141,7 +145,12 @@ func (s *StreamStatus) MarkClientEventCommitted(meaningful bool) {
 		return
 	}
 	s.mu.Lock()
-	s.clientPayloadCommitted = true
+	if !s.responseBuffered {
+		s.clientPayloadCommitted = true
+		if s.responseBufferingUsed && s.clientFirstPayloadAt.IsZero() {
+			s.clientFirstPayloadAt = time.Now()
+		}
+	}
 	if meaningful && s.firstPayloadAt.IsZero() {
 		s.firstPayloadAt = time.Now()
 		if s.firstPayloadTimer != nil {
@@ -160,7 +169,7 @@ func (s *StreamStatus) WatchFirstPayload(deadline time.Time, writer *sync.Mutex,
 		return
 	}
 	expire := func() {
-		if s.endSet || s.errorFrameWritten {
+		if s.endSet || s.errorFrameWritten || s.candidateErrorFrame {
 			return
 		}
 		s.endSet, s.EndReason, s.EndError = true, StreamEndReasonTimeout, ErrFirstPayloadTimeout
@@ -207,10 +216,14 @@ func (s *StreamStatus) FirstMeaningfulByteDuration(start time.Time) time.Duratio
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.firstPayloadAt.IsZero() || s.firstPayloadAt.Before(start) {
+	firstPayloadAt := s.firstPayloadAt
+	if s.responseBufferingUsed {
+		firstPayloadAt = s.clientFirstPayloadAt
+	}
+	if firstPayloadAt.IsZero() || firstPayloadAt.Before(start) {
 		return 0
 	}
-	return s.firstPayloadAt.Sub(start)
+	return firstPayloadAt.Sub(start)
 }
 
 // ClientPayloadIsCommitted reports whether a meaningful payload reached the client writer.
@@ -230,10 +243,14 @@ func (s *StreamStatus) TryMarkErrorFrameWritten() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.errorFrameWritten {
+	if s.errorFrameWritten || s.responseBuffered && s.candidateErrorFrame {
 		return false
 	}
-	s.errorFrameWritten = true
+	if s.responseBuffered {
+		s.candidateErrorFrame = true
+	} else {
+		s.errorFrameWritten = true
+	}
 	return true
 }
 
@@ -244,7 +261,28 @@ func (s *StreamStatus) ErrorFrameIsWritten() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.errorFrameWritten
+	return s.errorFrameWritten || s.responseBuffered && s.candidateErrorFrame
+}
+
+// SetResponseBuffered separates staged upstream events from real client commits.
+func (s *StreamStatus) SetResponseBuffered(buffered bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.responseBuffered = buffered
+	s.responseBufferingUsed = s.responseBufferingUsed || buffered
+	s.mu.Unlock()
+}
+
+// ResponseBuffered reports whether the current attempt is still staged.
+func (s *StreamStatus) ResponseBuffered() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.responseBuffered
 }
 
 // SetStreamPolicyVersion records the internal TARGET stream contract version.
@@ -304,7 +342,7 @@ func (s *StreamStatus) RetryBlocked(httpCommitted bool) bool {
 		return true
 	}
 	payloadAware := s.retryCommitPolicy == StreamRetryCommitPolicyPayload || s.streamPolicyVersion == "progressive-v1"
-	if payloadAware {
+	if s.responseBuffered || payloadAware {
 		return s.clientPayloadCommitted || s.errorFrameWritten
 	}
 	return httpCommitted
@@ -506,13 +544,20 @@ func (s *StreamStatus) PrepareRetryAttempt() {
 		return
 	}
 	s.mu.Lock()
-	if s.clientUnavailable {
-		s.mu.Unlock()
-		return
+	if !s.clientUnavailable {
+		s.endSet = false
+		s.EndReason = StreamEndReasonNone
+		s.EndError = nil
 	}
-	s.endSet = false
-	s.EndReason = StreamEndReasonNone
-	s.EndError = nil
+	if s.firstPayloadTimer != nil {
+		s.firstPayloadTimer.Stop()
+		s.firstPayloadTimer = nil
+	}
+	if s.responseBufferingUsed || !s.clientPayloadCommitted {
+		s.firstPayloadAt = time.Time{}
+	}
+	s.candidateErrorFrame = false
+	s.partialToolNameBytes, s.partialToolArgumentBytes = 0, 0
 
 	// The failed attempt's usage and terminal errors must not become the next attempt's bill or outcome.
 	s.partialUsage = dto.Usage{}

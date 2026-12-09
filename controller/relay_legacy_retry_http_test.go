@@ -68,22 +68,22 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "Responses HTTP 429", responses: true, status: 429, message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "Responses first SSE rejection", responses: true, sseError: "overloaded_error", message: "busy", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses normalized first server error", responses: true, normalized: true, sseError: "server_error", message: "busy", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses normalized error after metadata", responses: true, normalized: true, sseError: "server_error", ssePrefix: `{"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}`, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses normalized error after metadata", responses: true, normalized: true, sseError: "server_error", ssePrefix: `{"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}`, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A", "BACKUP_B"}},
 			{name: "Responses SSE key quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "Responses last attempt SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "budget", wantKeys: []string{"KEY_A"}},
 			{name: "Responses provider cache SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "provider_state", backup: true, wantKeys: []string{"KEY_A"}},
-			{name: "Responses hosted HTTP timeout", responses: true, status: 504, searchOptions: true, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses hosted HTTP timeout", responses: true, status: 504, searchOptions: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses plain HTTP timeout", responses: true, status: 504, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses overridden hosted timeout", responses: true, status: 524, injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
-			{name: "Responses nonstream read exclusion", responses: true, bodyTimeout: true, injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
-			{name: "Responses nonstream hosted transport timeout", responses: true, bodyTimeout: true, stop: "transport", injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses overridden hosted timeout", responses: true, status: 524, injectSearch: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses nonstream read recovery", responses: true, bodyTimeout: true, injectSearch: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses nonstream hosted transport timeout", responses: true, bodyTimeout: true, stop: "transport", injectSearch: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses nonstream plain transport timeout", responses: true, bodyTimeout: true, stop: "transport", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Chat hosted first payload timeout", headerTimeout: true, searchOptions: true, backup: true, wantKeys: []string{"KEY_A"}},
-			{name: "Responses hosted timeout after headers", responses: true, headerTimeout: true, flushHeaders: true, injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Chat hosted first payload timeout", headerTimeout: true, searchOptions: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses hosted timeout after headers", responses: true, headerTimeout: true, flushHeaders: true, injectSearch: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses disabled web search after headers", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, recover: true, backup: true, responsesBody: disabledSearchBody, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses disabled web search first server error", responses: true, normalized: true, sseError: "server_error", message: "busy", recover: true, backup: true, responsesBody: strings.Replace(disabledSearchBody, "web_search_preview", "web_search", 1), wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses disabled web search overridden upstream", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: disabledSearchBody, forceToolAuto: true, wantKeys: []string{"KEY_A"}},
-			{name: "Responses disabled web search with MCP", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: `{"model":"MODEL_X","input":"hello","stream":true,"tool_choice":"none","tools":[{"type":"web_search_preview"},{"type":"mcp","server_label":"fixture","server_url":"https://example.invalid/mcp"}]}`, wantKeys: []string{"KEY_A"}},
+			{name: "Responses disabled web search overridden upstream", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: disabledSearchBody, forceToolAuto: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses disabled web search with MCP", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: `{"model":"MODEL_X","input":"hello","stream":true,"tool_choice":"none","tools":[{"type":"web_search_preview"},{"type":"mcp","server_label":"fixture","server_url":"https://example.invalid/mcp"}]}`, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "plain timeout after headers", headerTimeout: true, flushHeaders: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "pinned channel rotates keys", stop: "same_channel", status: 429, message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "pinned channel cannot use backup", stop: "same_channel", status: 500, message: "upstream failed", backup: true, wantKeys: []string{"KEY_A"}},
@@ -91,7 +91,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "key quota budget exhausted", status: 429, message: "quota exceeded", wantKeys: []string{"KEY_A", "KEY_B", "KEY_C"}},
 			{name: "channel recovery", status: 500, message: "upstream failed", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "channel unavailable", status: 500, message: "upstream failed", wantKeys: []string{"KEY_A"}},
-			{name: "protocol event", wantKeys: []string{"KEY_A"}},
+			{name: "protocol event", wantKeys: []string{"KEY_A", "KEY_B", "KEY_C"}},
 			{name: "metadata without payload", stop: "payload", wantKeys: []string{"KEY_A"}},
 			{name: "first payload recovery", headerTimeout: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "first payload cached recovery", headerTimeout: true, cache: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
@@ -433,29 +433,29 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				if scenario.stop == "provider_state" {
 					events := service.RequestPolicy(requestContext).Events()
 					require.NotEmpty(t, events)
-					assert.Equal(t, "provider_bound_state", events[len(events)-1].Decision.Reason)
+					require.GreaterOrEqual(t, len(events), 4)
+					assert.Equal(t, "same_upstream_retry", events[2].Decision.Reason)
+					assert.Equal(t, "original_upstream_unavailable", events[len(events)-1].Decision.Reason)
+					assert.NotContains(t, got, "BACKUP_A", "provider-bound state must stay on the original upstream")
 				}
 				if scenario.searchOptions || scenario.injectSearch {
 					events := service.RequestPolicy(requestContext).Events()
-					require.NotEmpty(t, events)
-					reason := "non_retryable_error"
-					if scenario.bodyTimeout && scenario.stop != "transport" {
-						reason = "system_retry_exclusion"
-					}
-					assert.Equal(t, reason, events[len(events)-1].Decision.Reason)
+					require.GreaterOrEqual(t, len(events), 3)
+					assert.Equal(t, "retry", events[2].Decision.Action, "buffered portable failures follow the configured status range")
+					assert.Equal(t, []string{"KEY_A", "BACKUP_A"}, got)
 				}
 				if scenario.stop == "payload" {
 					require.NoError(t, requestCtx.Err())
 					assert.Contains(t, body, "first stream payload")
 					events := service.RequestPolicy(requestContext).Events()
 					require.NotEmpty(t, events)
-					assert.Equal(t, "client_response_committed", events[len(events)-1].Decision.Reason)
+					assert.Equal(t, "first_payload_timeout", events[len(events)-1].Decision.Reason)
 				}
 				if scenario.ssePrefix != "" {
-					assert.Equal(t, 1, strings.Count(body, "event: response.created"))
+					assert.Zero(t, strings.Count(body, "event: response.created"), "discarded lifecycle events must not reach the client")
 					events := service.RequestPolicy(requestContext).Events()
-					require.NotEmpty(t, events)
-					assert.Equal(t, "client_response_committed", events[len(events)-1].Decision.Reason)
+					require.GreaterOrEqual(t, len(events), 3)
+					assert.Equal(t, "retry", events[2].Decision.Action, "metadata in a failed candidate must not block retries")
 					var failure model.Log
 					require.NoError(t, db.Where(&model.Log{Type: model.LogTypeError, IsIntermediate: true}).First(&failure).Error)
 					assert.Contains(t, failure.Other, `"stream_retry_state":"event_written"`)
@@ -568,6 +568,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 							assert.NotEmpty(t, keys, "a transport failure is still recorded")
 						}
 					}
+					assert.NotContains(t, body, "fixture-ok", "failed candidate text must not reach the client")
+					assert.NotContains(t, body, "event: message_start", "failed candidate metadata must not reach the client")
+					assert.NotContains(t, body, "event: response.created", "failed candidate lifecycle events must not reach the client")
 					assert.NotContains(t, body, "event: message_stop")
 					assert.NotContains(t, body, "[DONE]")
 				}

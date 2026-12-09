@@ -128,22 +128,23 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 	operation_setting.SetToolPriceForTest("fixed_billing_tool", 4)
 	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("fixed_billing_tool") })
 	for index, tc := range []struct {
-		name, expression                          string
-		estimate                                  int
-		usage                                     *dto.Usage
-		audio, stream, refund, insufficient, tool bool
-		realtime, reserveInsufficient             bool
-		wallet, outboundImages, retryReservation  int
-		groupRatio                                float64
-		want                                      int
-		unit                                      billingexpr.BillingUnit
-		requestedImages, actualImages             int
+		name, expression                                             string
+		estimate                                                     int
+		usage                                                        *dto.Usage
+		audio, stream, refund, insufficient, tool, settlementFailure bool
+		realtime, reserveInsufficient                                bool
+		wallet, outboundImages, retryReservation                     int
+		groupRatio                                                   float64
+		want                                                         int
+		unit                                                         billingexpr.BillingUnit
+		requestedImages, actualImages                                int
 	}{
 		{name: "missing usage charges once", expression: flat, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "zero usage charges once", expression: flat, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "stream charges once", expression: flat, stream: true, usage: &dto.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "audio zero usage charges once", expression: flat, audio: true, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "audio missing usage charges once", expression: flat, audio: true, want: 5000, unit: billingexpr.BillingUnitRequest},
+		{name: "audio stream settlement failure is not retried by text finalizer", expression: flat, audio: true, stream: true, settlementFailure: true, usage: &dto.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}},
 		{name: "token reservation refunds to fixed price", expression: mixed, estimate: 50000, usage: &dto.Usage{PromptTokens: 100, TotalTokens: 100}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "fixed reservation settles token fallback", expression: mixed, estimate: 100, usage: &dto.Usage{PromptTokens: 50000, TotalTokens: 50000}, want: 50000, unit: billingexpr.BillingUnitToken},
 		{name: "missing usage uses estimated token fallback", expression: mixed, estimate: 50000, want: 50000, unit: billingexpr.BillingUnitToken},
@@ -200,7 +201,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			require.NoError(t, err)
 			snapshot := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: tc.expression, ExprHash: billingexpr.ExprHashString(tc.expression), QuotaPerUnit: common.QuotaPerUnit, GroupRatio: group, EstimatedTier: trace.MatchedTier, EstimatedBillingUnit: trace.BillingUnit, EstimatedFixedPrice: trace.FixedPrice, EstimatedQuotaAfterGroup: reservation}
 			snapshot.EstimatedImageCount = trace.ImageCount
-			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "fixed-test", UsingGroup: "default", UserGroup: "default", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: group}}, TieredBillingSnapshot: snapshot, BillingRequestInput: request}
+			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "fixed-test", UsingGroup: "default", UserGroup: "default", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), IsStream: tc.stream, StreamStatus: relaycommon.NewStreamStatus(), RelayFormat: types.RelayFormatOpenAI, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: group}}, TieredBillingSnapshot: snapshot, BillingRequestInput: request}
 			info.StartTime = time.Now().Add(-15800 * time.Millisecond)
 			info.FirstResponseTime = info.StartTime.Add(15350 * time.Millisecond)
 			info.SetEstimatePromptTokens(tc.estimate)
@@ -216,6 +217,11 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 				assert.Equal(t, types.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
 			} else {
 				require.Nil(t, apiErr)
+				if tc.settlementFailure {
+					billingSession, ok := info.Billing.(*BillingSession)
+					require.True(t, ok)
+					billingSession.funding = &SubscriptionFunding{}
+				}
 				held, err := model.GetUserQuota(user.Id, true)
 				require.NoError(t, err)
 				assert.Equal(t, quota-reservation, held)
@@ -273,6 +279,20 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 						PostAudioConsumeQuota(ctx, info, tc.usage, nil)
 					} else {
 						PostTextConsumeQuota(ctx, info, tc.usage, nil)
+					}
+					if tc.settlementFailure {
+						PostTextConsumeQuota(ctx, info, tc.usage, nil)
+						var consumeLogs int64
+						require.NoError(t, logDB.Model(&model.Log{}).Where("user_id = ?", user.Id).Count(&consumeLogs).Error)
+						assert.Equal(t, int64(1), consumeLogs, "audio settlement failure must not create a second text consume log")
+						require.NoError(t, db.First(&user, user.Id).Error)
+						require.NoError(t, db.First(&token, token.Id).Error)
+						assert.Equal(t, quota-reservation, user.Quota)
+						assert.Equal(t, startingQuota-reservation, token.RemainQuota)
+						assert.Zero(t, user.UsedQuota)
+						assert.Equal(t, reservation, token.UsedQuota)
+						assert.Zero(t, user.RequestCount)
+						return
 					}
 					require.NoError(t, info.Billing.Settle(tc.want), "a repeated settlement must not charge again")
 					var log model.Log
