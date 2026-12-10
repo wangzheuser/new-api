@@ -24,6 +24,7 @@ import {
   channelTestEndpointSupportsStream,
   resolveChannelTestResponseKind,
   resolveChannelTestResultProtocol,
+  resolveChannelTestStream,
 } from './channel-test-endpoints'
 
 describe('channel test endpoint capabilities', () => {
@@ -71,6 +72,15 @@ describe('channel test endpoint capabilities', () => {
       'structured'
     )
     assert.equal(resolveChannelTestResponseKind(undefined, 'auto'), 'text')
+  })
+
+  test('keeps channel streaming preferences constrained by endpoint support', () => {
+    assert.equal(resolveChannelTestStream(true, 'openai'), true)
+    assert.equal(
+      resolveChannelTestStream(true, 'openai-response-compact'),
+      false
+    )
+    assert.equal(resolveChannelTestStream(false, 'openai'), false)
   })
 
   test('uses backend stream metadata and falls back for old responses', () => {

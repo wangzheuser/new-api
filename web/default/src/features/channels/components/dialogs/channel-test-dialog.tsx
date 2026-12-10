@@ -106,6 +106,7 @@ import {
   handleTestChannel,
   resolveChannelTestResponseKind,
   resolveChannelTestResultProtocol,
+  resolveChannelTestStream,
 } from '../../lib'
 import {
   channelTestSampleMatches,
@@ -120,7 +121,9 @@ import {
   MAX_CHANNEL_TEST_PROMPT_BYTES,
   getChannelTestPromptByteLength as getPromptByteLength,
   readChannelTestPrompt,
+  readChannelTestStream,
   writeChannelTestPrompt,
+  writeChannelTestStream,
 } from '../../lib/channel-test-prompt'
 import type {
   Channel,
@@ -337,7 +340,9 @@ function ChannelTestDialogContent({
     typeof toast.loading
   > | null>(null)
   const [endpointType, setEndpointType] = useState('auto')
-  const [isStreamTest, setIsStreamTest] = useState(false)
+  const [isStreamTest, setIsStreamTest] = useState(() =>
+    readChannelTestStream(currentRow.id)
+  )
   const [testPrompt, setTestPrompt] = useState(() =>
     readChannelTestPrompt(currentChannelId)
   )
@@ -412,7 +417,7 @@ function ChannelTestDialogContent({
     batchStopRequestedRef.current = true
     setTestImage(null)
     setEndpointType('auto')
-    setIsStreamTest(false)
+    setIsStreamTest(readChannelTestStream(currentChannelId))
     setSearchTerm('')
     setTestResults({})
     setRowSelection({})
@@ -427,10 +432,13 @@ function ChannelTestDialogContent({
     setIsRemovingSelected(false)
     setDetailsModel(null)
     setPagination({ pageIndex: 0, pageSize: 30 })
-  }, [])
+  }, [currentChannelId])
 
   const streamDisabled = !channelTestEndpointSupportsStream(endpointType)
-  const effectiveStreamTest = !streamDisabled && isStreamTest
+  const effectiveStreamTest = resolveChannelTestStream(
+    isStreamTest,
+    endpointType
+  )
   const testPromptByteLength = useMemo(
     () => getPromptByteLength(testPrompt),
     [testPrompt]
@@ -468,9 +476,6 @@ function ChannelTestDialogContent({
     setTestResults({})
     setDetailsModel(null)
     setEndpointType(value)
-    if (!channelTestEndpointSupportsStream(value)) {
-      setIsStreamTest(false)
-    }
   }, [])
 
   const handleSearchTermChange = useCallback(
@@ -1255,6 +1260,7 @@ function ChannelTestDialogContent({
                   checked={effectiveStreamTest}
                   onCheckedChange={(value) => {
                     setIsStreamTest(value)
+                    writeChannelTestStream(currentRow.id, value)
                     setTestResults({})
                     setDetailsModel(null)
                   }}

@@ -68,6 +68,7 @@ import {
   isChannelEnabled,
   isMultiKeyChannel,
 } from '../lib'
+import { readChannelTestStreamForEndpoint } from '../lib/channel-test-prompt'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
@@ -110,7 +111,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     e.stopPropagation()
     setIsTesting(true)
     try {
-      await handleTestChannel(channel.id, { channelName: channel.name })
+      await handleTestChannel(channel.id, {
+        channelName: channel.name,
+        stream:
+          readChannelTestStreamForEndpoint(channel.id, 'auto') || undefined,
+      })
       await queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.lists(),
       })

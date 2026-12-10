@@ -103,6 +103,13 @@ export function channelTestEndpointSupportsStream(
   return getChannelTestEndpointConfig(endpointType)?.supportsStream ?? false
 }
 
+export function resolveChannelTestStream(
+  stream: boolean,
+  endpointType: string
+): boolean {
+  return stream && channelTestEndpointSupportsStream(endpointType)
+}
+
 /** Resolves the detail layout from backend metadata before falling back to the selected endpoint. */
 export function resolveChannelTestResponseKind(
   effectiveEndpointType?: string,
