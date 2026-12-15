@@ -15,6 +15,7 @@ type HistoryTurnLimitAudit struct {
 	After        int    `json:"after"`
 	RemovedItems int    `json:"removed_items"`
 	Reason       string `json:"reason"`
+	SkipDetail   string `json:"skip_detail,omitempty"`
 }
 
 // TrimResponsesHistory removes oldest complete dependency groups, never rewriting retained items.
@@ -26,13 +27,13 @@ func TrimResponsesHistory(body []byte, limit int) ([]byte, HistoryTurnLimitAudit
 		return body, audit
 	}
 	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
-		audit.Reason = "unsupported_input"
+		audit.Reason, audit.SkipDetail = "unsupported_input", "body"
 		return body, audit
 	}
 	root := gjson.ParseBytes(body)
 	input := root.Get("input")
 	if !input.IsArray() && input.Type != gjson.String {
-		audit.Reason = "unsupported_input"
+		audit.Reason, audit.SkipDetail = "unsupported_input", "input_type"
 		return body, audit
 	}
 	items := input.Array()
@@ -47,11 +48,11 @@ func TrimResponsesHistory(body []byte, limit int) ([]byte, HistoryTurnLimitAudit
 	currentUser := -1
 	latestUser := -1
 	previousModel := -1
-	reason := ""
+	reason, skipDetail := "", ""
 	for i, item := range items {
 		ends[i] = i
 		if !item.IsObject() {
-			reason = "unsupported_input"
+			reason, skipDetail = "unsupported_input", "item_shape"
 			break
 		}
 		kind, role := item.Get("type").String(), item.Get("role").String()
@@ -59,7 +60,7 @@ func TrimResponsesHistory(body []byte, limit int) ([]byte, HistoryTurnLimitAudit
 		switch kind {
 		case "", "message":
 			if !responsesHistoryMessage(item) {
-				reason = "unsupported_input"
+				reason, skipDetail = "unsupported_input", "message_shape"
 				break
 			}
 			switch role {
@@ -74,6 +75,12 @@ func TrimResponsesHistory(body []byte, limit int) ([]byte, HistoryTurnLimitAudit
 			}
 		case "reasoning":
 			model = true
+		case "web_search_call", "file_search_call", "image_generation_call":
+			if item.Get("status").String() != "completed" {
+				reason = "incomplete_history"
+				break
+			}
+			model = true
 		case "compaction":
 			pinned[i] = true
 		case "function_call", "custom_tool_call":
@@ -82,7 +89,7 @@ func TrimResponsesHistory(body []byte, limit int) ([]byte, HistoryTurnLimitAudit
 		case "item_reference":
 			reason = "incomplete_history"
 		default:
-			reason = "unsupported_input"
+			reason, skipDetail = "unsupported_input", "item_type"
 		}
 		if reason != "" {
 			break
@@ -145,6 +152,9 @@ func TrimResponsesHistory(body []byte, limit int) ([]byte, HistoryTurnLimitAudit
 	}
 	if reason != "" {
 		audit.Reason = reason
+		if reason == "unsupported_input" {
+			audit.SkipDetail = skipDetail
+		}
 		return body, audit
 	}
 	if audit.Before <= limit {
@@ -210,7 +220,7 @@ func TrimResponsesHistory(body []byte, limit int) ([]byte, HistoryTurnLimitAudit
 	candidate.WriteByte(']')
 	trimmed, err := sjson.SetRawBytes(body, "input", candidate.Bytes())
 	if err != nil {
-		audit.Reason = "unsupported_input"
+		audit.Reason, audit.SkipDetail = "unsupported_input", "rewrite_input"
 		return body, audit
 	}
 	audit.After, audit.RemovedItems, audit.Reason = remaining, removedItems, "trimmed"
@@ -239,7 +249,7 @@ func responsesHistoryMessage(item gjson.Result) bool {
 			return false
 		}
 		switch block.Get("type").String() {
-		case "input_text", "output_text", "text", "refusal", "input_image", "input_file", "input_audio":
+		case "input_text", "output_text", "text", "refusal", "input_image", "input_file", "input_audio", "input_video":
 		default:
 			return false
 		}

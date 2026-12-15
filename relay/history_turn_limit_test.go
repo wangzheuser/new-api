@@ -70,6 +70,12 @@ func TestHistoryTurnLimitDependencyGroups(t *testing.T) {
 			1, 2, 1, 1,
 		},
 		{
+			"video-input",
+			`[{"role":"user","content":[{"type":"input_video","video_url":{"url":"https://example.invalid/old.mp4"}}]},{"role":"assistant","content":"first"},{"role":"assistant","content":"second"},{ "role" : "user", "content" : [{"type":"input_video","video_url":{"url":"https://example.invalid/latest.mp4"}}] }]`,
+			`[{"role":"user","content":[{"type":"input_video","video_url":{"url":"https://example.invalid/old.mp4"}}]},{"role":"assistant","content":"second"},{ "role" : "user", "content" : [{"type":"input_video","video_url":{"url":"https://example.invalid/latest.mp4"}}] }]`,
+			1, 2, 1, 1,
+		},
+		{
 			"single-user-tool-phases",
 			`[{"role":"user","content":"latest"},{"type":"reasoning","encrypted_content":"old-signature"},{"type":"function_call","call_id":"a","arguments":"{\"role\":\"user\"}"},{"type":"function_call_output","call_id":"a","output":{"role":"user","content":"not a message"}},{"type":"reasoning","encrypted_content":"second-signature"},{"type":"custom_tool_call","call_id":"b","input":"opaque"},{"type":"custom_tool_call_output","call_id":"b","output":"done"},{ "type" : "reasoning", "encrypted_content" : "retained-signature" },{"role":"assistant","content":"answer"}]`,
 			`[{"role":"user","content":"latest"},{ "type" : "reasoning", "encrypted_content" : "retained-signature" },{"role":"assistant","content":"answer"}]`,
@@ -99,9 +105,43 @@ func TestHistoryTurnLimitDependencyGroups(t *testing.T) {
 			assert.Equal(t, original, string(body))
 			assert.Equal(t, "keep instructions", gjson.GetBytes(got, "instructions").String())
 			for _, item := range gjson.GetBytes(got, "input").Array() {
-				if kind := item.Get("type").String(); kind == "reasoning" || kind == "compaction" {
-					assert.Contains(t, tc.input, item.Raw, "retained opaque item bytes must be unchanged")
-				}
+				assert.Contains(t, tc.input, item.Raw, "retained item bytes must be unchanged")
+			}
+		})
+	}
+}
+
+func TestHistoryTurnLimitHostedTools(t *testing.T) {
+	for _, tc := range []struct{ kind, fields string }{
+		{"web_search_call", `"action":{"type":"search","query":"weather"}`},
+		{"file_search_call", `"queries":["weather"],"results":[]`},
+		{"image_generation_call", `"result":"aW1hZ2U="`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			call := fmt.Sprintf(`{ "type" : "%s", "id" : "hosted_fixture", "status" : "completed", %s, "vendor_meta" : {"exact":9007199254740993} }`, tc.kind, tc.fields)
+			body := []byte(`{"input":[{"role":"user","content":"old"},{"type":"reasoning","encrypted_content":"sealed"},` + call + `,{"role":"user","content":"latest"},{"role":"assistant","content":"recent"}]}`)
+			got, audit := contexttruncate.TrimResponsesHistory(body, 1)
+			assert.JSONEq(t, `[{"role":"user","content":"latest"},{"role":"assistant","content":"recent"}]`, gjson.GetBytes(got, "input").Raw)
+			assert.Equal(t, contexttruncate.HistoryTurnLimitAudit{Limit: 1, Before: 3, After: 1, RemovedItems: 3, Reason: "trimmed"}, audit)
+
+			retained := []byte(`{"input":[{"role":"user","content":"old"},{"role":"assistant","content":"old answer"},{"role":"user","content":"latest"},{"type":"reasoning","encrypted_content":"sealed"},` + call + `]}`)
+			got, audit = contexttruncate.TrimResponsesHistory(retained, 2)
+			assert.Equal(t, "trimmed", audit.Reason)
+			assert.Equal(t, 2, audit.After)
+			items := gjson.GetBytes(got, "input").Array()
+			require.Len(t, items, 3)
+			assert.Equal(t, "latest", items[0].Get("content").String())
+			assert.Equal(t, `{"type":"reasoning","encrypted_content":"sealed"}`, items[1].Raw)
+			assert.Equal(t, call, items[2].Raw, "retained hosted payload must not be reserialized")
+
+			for _, status := range []string{"in_progress", "incomplete", "failed", ""} {
+				t.Run(status, func(t *testing.T) {
+					pending := strings.Replace(string(body), `"completed"`, fmt.Sprintf("%q", status), 1)
+					got, audit := contexttruncate.TrimResponsesHistory([]byte(pending), 1)
+					assert.Equal(t, pending, string(got))
+					assert.Equal(t, "incomplete_history", audit.Reason)
+					assert.Zero(t, audit.RemovedItems)
+				})
 			}
 		})
 	}
@@ -145,24 +185,32 @@ func TestHistoryTurnLimitRetainsOwnersAndBoundaryCounts(t *testing.T) {
 }
 
 func TestHistoryTurnLimitSkipsPreserveBytes(t *testing.T) {
-	for _, tc := range []struct{ name, body, reason string }{
-		{"previous", `{"previous_response_id":"resp","input":[{"role":"user","content":"latest"},{"role":"assistant","content":"a"},{"role":"assistant","content":"b"}]}`, "incomplete_history"},
-		{"conversation", `{"conversation":{"id":"conv"},"input":"latest"}`, "incomplete_history"},
-		{"item-reference", `{"input":[{"type":"item_reference","id":"item"}]}`, "incomplete_history"},
-		{"unknown", `{"input":[{"type":"future_item"}]}`, "unsupported_input"},
-		{"unknown-block", `{"input":[{"role":"user","content":[{"type":"future_block"}]}]}`, "unsupported_input"},
-		{"bad-reference", `{"input":[{"role":"user","content":"latest"},{"type":"function_call_output","call_id":"missing","output":"x"}]}`, "invalid_tool_reference"},
-		{"duplicate-call", `{"input":[{"role":"user","content":"latest"},{"type":"function_call","call_id":"a"},{"type":"function_call","call_id":"a"}]}`, "invalid_tool_reference"},
-		{"mismatched-kind", `{"input":[{"type":"function_call","call_id":"a"},{"type":"custom_tool_call_output","call_id":"a"}]}`, "invalid_tool_reference"},
-		{"empty-id", `{"input":[{"type":"function_call","call_id":""}]}`, "invalid_tool_reference"},
-		{"unreachable", `{"input":[{"type":"function_call","call_id":"a"},{"role":"user","content":"latest"},{"type":"function_call_output","call_id":"a","output":"done"},{"type":"reasoning","encrypted_content":"pinned pending"},{"type":"function_call","call_id":"pending"}]}`, "limit_unreachable"},
-		{"no-user", `{"input":[{"role":"assistant","content":"a"},{"role":"assistant","content":"b"}]}`, "missing_user_input"},
-		{"malformed", `{"input":[`, "unsupported_input"},
+	for _, tc := range []struct{ name, body, reason, detail string }{
+		{"previous", `{"previous_response_id":"resp","input":[{"role":"user","content":"latest"},{"role":"assistant","content":"a"},{"role":"assistant","content":"b"}]}`, "incomplete_history", ""},
+		{"provider-state-over-unknown", `{"previous_response_id":"resp","input":[{"type":"PRIVATE_TYPE_FIXTURE"}]}`, "incomplete_history", ""},
+		{"conversation", `{"conversation":{"id":"conv"},"input":"latest"}`, "incomplete_history", ""},
+		{"item-reference", `{"input":[{"type":"item_reference","id":"item"}]}`, "incomplete_history", ""},
+		{"unknown", `{"input":[{"type":"PRIVATE_TYPE_FIXTURE"}]}`, "unsupported_input", "item_type"},
+		{"unknown-block", `{"input":[{"role":"user","content":[{"type":"future_block"}]}]}`, "unsupported_input", "message_shape"},
+		{"bad-reference", `{"input":[{"role":"user","content":"latest"},{"type":"function_call_output","call_id":"missing","output":"x"}]}`, "invalid_tool_reference", ""},
+		{"duplicate-call", `{"input":[{"role":"user","content":"latest"},{"type":"function_call","call_id":"a"},{"type":"function_call","call_id":"a"}]}`, "invalid_tool_reference", ""},
+		{"mismatched-kind", `{"input":[{"type":"function_call","call_id":"a"},{"type":"custom_tool_call_output","call_id":"a"}]}`, "invalid_tool_reference", ""},
+		{"empty-id", `{"input":[{"type":"function_call","call_id":""}]}`, "invalid_tool_reference", ""},
+		{"unreachable", `{"input":[{"type":"function_call","call_id":"a"},{"role":"user","content":"latest"},{"type":"function_call_output","call_id":"a","output":"done"},{"type":"reasoning","encrypted_content":"pinned pending"},{"type":"function_call","call_id":"pending"}]}`, "limit_unreachable", ""},
+		{"no-user", `{"input":[{"role":"assistant","content":"a"},{"role":"assistant","content":"b"}]}`, "missing_user_input", ""},
+		{"malformed", `{"input":[`, "unsupported_input", "body"},
+		{"input-type", `{"input":{}}`, "unsupported_input", "input_type"},
+		{"item-shape", `{"input":[42]}`, "unsupported_input", "item_shape"},
+		{"stateful-code-interpreter", `{"input":[{"role":"user","content":"old"},{"type":"code_interpreter_call","container_id":"cntr_fixture","status":"completed","code":"x = 1","outputs":[]},{"role":"user","content":"latest"},{"type":"code_interpreter_call","container_id":"cntr_fixture","status":"completed","code":"print(x)","outputs":[]}]}`, "unsupported_input", "item_type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, audit := contexttruncate.TrimResponsesHistory([]byte(tc.body), 1)
 			assert.Equal(t, tc.body, string(got))
 			assert.Equal(t, tc.reason, audit.Reason)
+			assert.Equal(t, tc.detail, audit.SkipDetail)
+			encoded, err := common.Marshal(audit)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "PRIVATE_TYPE_FIXTURE")
 			assert.Equal(t, audit.Before, audit.After)
 			assert.Zero(t, audit.RemovedItems)
 		})
@@ -187,6 +235,8 @@ func TestHistoryTurnLimitFinalWireHTTP(t *testing.T) {
 				assert.Contains(t, string(body), "latest")
 				assert.Contains(t, string(body), "final answer")
 				assert.NotContains(t, string(body), "discard answer")
+				assert.NotContains(t, string(body), "discard_hosted")
+				assert.Equal(t, "https://example.invalid/latest.mp4", gjson.GetBytes(body, "input.1.content.1.video_url.url").String())
 				if stream {
 					w.Header().Set("Content-Type", "text/event-stream")
 					_, _ = io.WriteString(w, streams[1])
@@ -212,9 +262,12 @@ func TestHistoryTurnLimitFinalWireHTTP(t *testing.T) {
 			info.ParamOverride = map[string]any{"input": []any{
 				map[string]any{"role": "assistant", "content": "discard answer"},
 				map[string]any{"role": "assistant", "content": ""},
-				map[string]any{"role": "assistant", "content": "discard answer two"},
+				map[string]any{"type": "web_search_call", "id": "discard_hosted", "status": "completed", "action": map[string]any{"type": "search", "query": "discard query"}},
 				map[string]any{"role": "assistant", "content": "final answer"},
-				map[string]any{"role": "user", "content": "latest"},
+				map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "input_text", "text": "latest"},
+					map[string]any{"type": "input_video", "video_url": map[string]any{"url": "https://example.invalid/latest.mp4"}},
+				}},
 			}}
 			gateCalled := false
 			info.ValidateInputPolicyBody = func(body []byte) error {
