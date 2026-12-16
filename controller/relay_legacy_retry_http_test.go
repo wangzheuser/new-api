@@ -68,7 +68,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "Responses HTTP 429", responses: true, status: 429, message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "Responses first SSE rejection", responses: true, sseError: "overloaded_error", message: "busy", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses normalized first server error", responses: true, normalized: true, sseError: "server_error", message: "busy", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses normalized error after metadata", responses: true, normalized: true, sseError: "server_error", ssePrefix: `{"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}`, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A", "BACKUP_B"}},
+			{name: "Responses normalized error after metadata", responses: true, normalized: true, sseError: "server_error", ssePrefix: `{"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}`, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses SSE key quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "Responses last attempt SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "budget", wantKeys: []string{"KEY_A"}},
 			{name: "Responses provider cache SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "provider_state", backup: true, wantKeys: []string{"KEY_A"}},
@@ -91,7 +91,8 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "key quota budget exhausted", status: 429, message: "quota exceeded", wantKeys: []string{"KEY_A", "KEY_B", "KEY_C"}},
 			{name: "channel recovery", status: 500, message: "upstream failed", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "channel unavailable", status: 500, message: "upstream failed", wantKeys: []string{"KEY_A"}},
-			{name: "protocol event", wantKeys: []string{"KEY_A", "KEY_B", "KEY_C"}},
+			// Generic protocol errors exhaust channels; only credential-scoped failures rotate keys explicitly.
+			{name: "protocol event", wantKeys: []string{"KEY_A"}},
 			{name: "metadata without payload", stop: "payload", wantKeys: []string{"KEY_A"}},
 			{name: "first payload recovery", headerTimeout: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "first payload cached recovery", headerTimeout: true, cache: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},

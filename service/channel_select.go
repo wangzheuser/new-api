@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -105,6 +106,26 @@ func AppendUsedChannel(c *gin.Context, channelID int) {
 	used := c.GetStringSlice("used_channels")
 	used = append(used, strconv.Itoa(channelID))
 	c.Set("used_channels", used)
+}
+
+func requestAttemptedChannelIDs(c *gin.Context, includeServiceHistory bool) map[int]struct{} {
+	if c == nil {
+		return nil
+	}
+	channelIDs := make(map[int]struct{})
+	for _, rawChannelID := range c.GetStringSlice("use_channel") {
+		if channelID, err := strconv.Atoi(rawChannelID); err == nil {
+			channelIDs[channelID] = struct{}{}
+		}
+	}
+	if includeServiceHistory {
+		for _, rawChannelID := range c.GetStringSlice("used_channels") {
+			if channelID, err := strconv.Atoi(rawChannelID); err == nil {
+				channelIDs[channelID] = struct{}{}
+			}
+		}
+	}
+	return channelIDs
 }
 
 // ExcludeChannelKey prevents one request from selecting the same failed credential again.
@@ -231,11 +252,14 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			return true
 		}
 	}
-	usedChannelIds := make(map[int]struct{})
-	for _, rawChannelId := range param.Ctx.GetStringSlice("use_channel") {
-		if channelId, parseErr := strconv.Atoi(rawChannelId); parseErr == nil {
-			usedChannelIds[channelId] = struct{}{}
+	contextFallback := param.ContextFallbackSourceID != 0
+	usedChannelIds := requestAttemptedChannelIDs(param.Ctx, !contextFallback)
+	selectionExcludedChannelIDs := maps.Clone(param.ExcludedChannelIDs)
+	if !contextFallback && len(usedChannelIds) > 0 {
+		if selectionExcludedChannelIDs == nil {
+			selectionExcludedChannelIDs = make(map[int]struct{}, len(usedChannelIds))
 		}
+		maps.Copy(selectionExcludedChannelIDs, usedChannelIds)
 	}
 
 	if param.TokenGroup == "auto" {
@@ -272,10 +296,10 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
 			selectionRetry := priorityRetry
-			if param.SelectHighestRemainingPriority {
+			if param.SelectHighestRemainingPriority || (!contextFallback && len(usedChannelIds) > 0) {
 				selectionRetry = 0
 			}
-			channel, err = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, selectionRetry, param.RequestPath, usedChannelIds, param.ExcludedChannelIDs, filters, candidateFilter)
+			channel, err = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, selectionRetry, param.RequestPath, usedChannelIds, selectionExcludedChannelIDs, filters, candidateFilter)
 			if err != nil && candidateFilter != nil {
 				return nil, autoGroup, err
 			}
@@ -317,10 +341,10 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		}
 	} else {
 		selectionRetry := param.GetRetry()
-		if param.SelectHighestRemainingPriority {
+		if param.SelectHighestRemainingPriority || (!contextFallback && len(usedChannelIds) > 0) {
 			selectionRetry = 0
 		}
-		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, selectionRetry, param.RequestPath, usedChannelIds, param.ExcludedChannelIDs, filters, candidateFilter)
+		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, selectionRetry, param.RequestPath, usedChannelIds, selectionExcludedChannelIDs, filters, candidateFilter)
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}
@@ -393,13 +417,19 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	}
 	var channel *model.Channel
 	selectGroup := ""
+	var attemptedChannelIDs map[int]struct{}
+	if retry.ContextFallbackSourceID == 0 {
+		attemptedChannelIDs = requestAttemptedChannelIDs(c, true)
+	}
 	if retry.GetRetry() == 0 {
 		if preferredID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup); found {
 			preferred, err := model.CacheGetChannel(preferredID)
 			usable := err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled &&
 				!IsChannelRoutingBlocked(preferred, modelName)
 			if usable {
-				if _, excluded := retry.ExcludedChannelIDs[preferred.Id]; excluded {
+				_, excluded := retry.ExcludedChannelIDs[preferred.Id]
+				_, attempted := attemptedChannelIDs[preferred.Id]
+				if excluded || attempted {
 					usable = false
 				} else {
 					usable, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)

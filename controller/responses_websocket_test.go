@@ -1130,16 +1130,40 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 			t.Cleanup(func() { common.RetryTimes = oldRetries })
 			var attempts atomic.Int64
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
 				w.Header().Set("Content-Type", "application/json")
-				if attempts.Add(1) == 1 {
-					w.WriteHeader(tc.firstStatus)
-					_, _ = fmt.Fprintf(w, `{"error":{"type":"%s","code":"%s","message":"test rejection"}}`, tc.code, tc.code)
-					return
-				}
-				_, _ = fmt.Fprint(w, `{"id":"completed","status":"completed","usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001}}`)
+				w.WriteHeader(tc.firstStatus)
+				_, _ = fmt.Fprintf(w, `{"error":{"type":"%s","code":"%s","message":"test rejection"}}`, tc.code, tc.code)
 			}))
 			t.Cleanup(upstream.Close)
 			require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", "responses-ws-upstream").Update("base_url", upstream.URL).Error)
+			if tc.success {
+				primaryPriority := int64(10)
+				backupPriority := int64(0)
+				require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", fixture.channel.Id).Update("priority", primaryPriority).Error)
+				backupUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					attempts.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprint(w, `{"id":"completed","status":"completed","usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001}}`)
+				}))
+				t.Cleanup(backupUpstream.Close)
+				backup := &model.Channel{
+					Name: "responses-ws-backup", Key: "backup-upstream", Status: common.ChannelStatusEnabled,
+					Type: constant.ChannelTypeOpenAI, Group: "default", Models: "ws-billing", BaseURL: &backupUpstream.URL,
+					ModelMapping: fixture.channel.ModelMapping,
+				}
+				backup.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true})
+				backup.SetOtherSettings(dto.ChannelOtherSettings{AllowServiceTier: true})
+				require.NoError(t, model.DB.Create(backup).Error)
+				require.NoError(t, model.DB.Create(&model.Ability{
+					ChannelId: backup.Id, Model: "ws-billing", Group: "default", Enabled: true,
+					Priority: &backupPriority, Weight: 100,
+				}).Error)
+				t.Cleanup(func() {
+					require.NoError(t, model.DB.Where("channel_id = ?", backup.Id).Delete(&model.Ability{}).Error)
+					require.NoError(t, model.DB.Delete(backup).Error)
+				})
+			}
 			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello"}`))
 			require.NoError(t, err)
 			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)

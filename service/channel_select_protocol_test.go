@@ -85,8 +85,90 @@ func createProtocolSelectionChannel(t *testing.T, db *gorm.DB, name string, prio
 	return channel
 }
 
-func TestCacheGetRandomSatisfiedChannelWithRouteSkipsHigherPriorityMismatch(t *testing.T) {
+func TestCacheGetRandomSatisfiedChannelTriesRemainingHigherPriorityChannelsFirst(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	db := setupChannelSelectAutoGroupsTest(t)
+	priorities := []int64{10, 10, 5, 0, -1}
+	for i, priority := range priorities {
+		createProtocolSelectionChannel(t, db, fmt.Sprintf("channel-%d", i), priority, constant.EndpointTypeOpenAIResponse)
+	}
+	excluded := createProtocolSelectionChannel(t, db, "excluded", 100, constant.EndpointTypeOpenAIResponse)
+
+	for _, memoryCacheEnabled := range []bool{false, true} {
+		for _, tokenGroup := range []string{"vip", "auto"} {
+			for _, history := range []string{"use_channel", "used_channels", "mixed"} {
+				t.Run(fmt.Sprintf("memory_cache_%t/%s/%s", memoryCacheEnabled, tokenGroup, history), func(t *testing.T) {
+					common.MemoryCacheEnabled = memoryCacheEnabled
+					if memoryCacheEnabled {
+						model.InitChannelCache()
+					}
+					ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+					ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+					common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+					common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{"vip"})
+					param := &RetryParam{
+						Ctx:                ctx,
+						TokenGroup:         tokenGroup,
+						ModelName:          "MODEL_X",
+						RequestPath:        "/v1/responses",
+						Retry:              common.GetPointer(0),
+						ExcludedChannelIDs: map[int]struct{}{excluded.Id: {}},
+					}
+					seen := make(map[int]struct{}, len(priorities))
+					for i, expectedPriority := range priorities {
+						param.SetRetry(i)
+						selected, group, err := CacheGetRandomSatisfiedChannel(param)
+						require.NoError(t, err)
+						require.NotNil(t, selected)
+						require.NotNil(t, selected.Priority)
+						assert.Equal(t, "vip", group)
+						assert.Equal(t, expectedPriority, *selected.Priority)
+						assert.Equal(t, i, param.GetRetry(), "selection must preserve the retry budget")
+						_, repeated := seen[selected.Id]
+						assert.False(t, repeated, "channel %d was selected more than once", selected.Id)
+						seen[selected.Id] = struct{}{}
+						if history == "used_channels" || history == "mixed" && i%2 == 0 {
+							AppendUsedChannel(ctx, selected.Id)
+						} else {
+							ctx.Set("use_channel", append(ctx.GetStringSlice("use_channel"), fmt.Sprintf("%d", selected.Id)))
+						}
+					}
+					assert.Len(t, seen, len(priorities))
+					assert.Equal(t, map[int]struct{}{excluded.Id: {}}, param.ExcludedChannelIDs, "selection must not mutate caller exclusions")
+
+					param.SetRetry(len(priorities))
+					selected, _, err := CacheGetRandomSatisfiedChannel(param)
+					require.NoError(t, err)
+					assert.Nil(t, selected)
+				})
+			}
+		}
+	}
+}
+
+func TestCacheGetRandomSatisfiedChannelContextFallbackKeepsRetryPriority(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupChannelSelectProtocolTestDB(t)
+	highPriority := createProtocolSelectionChannel(t, db, "fallback-high", 10, constant.EndpointTypeOpenAIResponse)
+	createProtocolSelectionChannel(t, db, "fallback-low", 1, constant.EndpointTypeOpenAIResponse)
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	AppendUsedChannel(ctx, highPriority.Id)
+	param := &RetryParam{
+		Ctx: ctx, TokenGroup: "vip", ModelName: "MODEL_X", RequestPath: "/v1/responses",
+		Retry: common.GetPointer(1), ContextFallbackSourceID: highPriority.Id,
+	}
+
+	selected, group, err := CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	assert.Equal(t, "vip", group)
+	assert.Equal(t, int64(1), *selected.Priority, "context fallback must retain its priority retry index")
+	assert.Equal(t, 1, param.GetRetry(), "context fallback must retain the retry budget")
+}
+
+func TestCacheGetRandomSatisfiedChannelWithRouteSkipsHigherPriorityMismatch(t *testing.T) {
 	db := setupChannelSelectProtocolTestDB(t)
 	highPriority := createProtocolSelectionChannel(t, db, "chat-only", 10, constant.EndpointTypeOpenAI)
 	compatible := createProtocolSelectionChannel(t, db, "responses", 1, constant.EndpointTypeOpenAIResponse)
