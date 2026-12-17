@@ -922,6 +922,30 @@ func TestHTTPRelayBufferedAttempts(t *testing.T) {
 				}
 			} else {
 				assert.Empty(t, logs, "discarded candidates and failed commits have no consumption")
+				if tc.fault == "failed" {
+					var failures []model.Log
+					require.NoError(t, db.Where("type = ?", model.LogTypeError).Order("id").Find(&failures).Error)
+					require.Len(t, failures, tc.attempts+1)
+					for i, failure := range failures {
+						var details map[string]any
+						require.NoError(t, common.UnmarshalJsonStr(failure.Other, &details))
+						assert.Equal(t, path, details["request_path"])
+						if i < tc.attempts {
+							assert.True(t, failure.IsIntermediate)
+							assert.NotContains(t, details, "stream_status")
+							continue
+						}
+						assert.False(t, failure.IsIntermediate)
+						stream, ok := details["stream_status"].(map[string]any)
+						require.True(t, ok)
+						assert.Equal(t, "error", stream["status"])
+						assert.Equal(t, "failed", stream["terminal_status"])
+						assert.Equal(t, true, stream["app_http_committed"])
+						assert.Equal(t, true, stream["error_frame_written"])
+						assert.Equal(t, false, stream["client_payload_committed"])
+						assert.NotContains(t, stream, "end_error")
+					}
+				}
 				// Read actual balances after notified token writes; never sleep/poll.
 				deadline := time.NewTimer(3 * time.Second)
 				defer deadline.Stop()

@@ -371,6 +371,26 @@ func TestObservedProtocolRoutesKeepConfigurationAndCredentialsIsolated(t *testin
 	}
 }
 
+func TestClassifyProtocolEndpointError(t *testing.T) {
+	for _, tc := range []struct {
+		status            int
+		message           string
+		mismatch, refused bool
+	}{
+		{404, "Model X is not supported by this account", false, false},
+		{404, "model does not exist", false, false},
+		{404, "route missing", true, false},
+		{405, "method rejected", true, false},
+		{404, "Model not supported on this endpoint", true, true},
+		{400, "This model is only supported on /v1/responses", false, true},
+	} {
+		err := types.NewErrorWithStatusCode(fmt.Errorf("%s", tc.message), types.ErrorCodeBadResponseStatusCode, tc.status, types.ErrOptionWithUpstreamStatusCode(tc.status))
+		mismatch, refused := ClassifyProtocolEndpointError(err)
+		assert.Equal(t, tc.mismatch, mismatch, tc.message)
+		assert.Equal(t, tc.refused, refused, tc.message)
+	}
+}
+
 func TestProtocolObservationRedisIsolationAndReset(t *testing.T) {
 	addr := os.Getenv("TEST_PROTOCOL_REDIS")
 	if addr == "" {

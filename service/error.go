@@ -100,7 +100,6 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	CloseResponseBodyGracefully(resp)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
-	responseBodyPreview := common.LocalLogPreview(responseBodyText)
 	buildErrWithBody := func(message string) error {
 		if message == "" {
 			return fmt.Errorf("bad response status code %d, body: %s", resp.StatusCode, responseBodyText)
@@ -113,7 +112,12 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		if showBodyWhenFail {
 			newApiErr.Err = buildErrWithBody("")
 		} else {
-			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, responseBodyPreview))
+			preview := common.LocalLogPreview(responseBodyText)
+			if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") ||
+				strings.HasPrefix(http.DetectContentType(responseBody), "text/html") {
+				preview = fmt.Sprintf("HTML error page (%d bytes)", len(responseBody))
+			}
+			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, preview))
 			newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
 		}
 		return

@@ -121,6 +121,14 @@ func TestRelayErrorHandlerTruncatesInvalidJSONBodyInLog(t *testing.T) {
 	require.Contains(t, logBuffer.String(), "[truncated")
 	require.Contains(t, logBuffer.String(), fmt.Sprintf("original_length=%d", len(body)))
 	require.NotContains(t, logBuffer.String(), strings.Repeat("b", common.LocalLogContentLimit+1))
+
+	logBuffer.Reset()
+	resp.StatusCode = 524
+	resp.Body = io.NopCloser(strings.NewReader("<!DOCTYPE html>\n<html>private details</html>"))
+	apiErr := RelayErrorHandler(context.Background(), resp, false)
+	require.EqualError(t, apiErr, "bad response status code 524")
+	require.Contains(t, logBuffer.String(), "HTML error page")
+	require.NotContains(t, logBuffer.String(), "private details")
 }
 
 func TestRelayErrorHandlerKeepsStructuredErrorMessage(t *testing.T) {

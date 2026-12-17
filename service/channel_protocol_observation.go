@@ -184,6 +184,26 @@ func textSafeAfterTimeout(request map[string]any, format types.RelayFormat) bool
 	return true
 }
 
+// ClassifyProtocolEndpointError preserves route fallback for generic 404/405
+// while leaving model availability failures to the normal retry policy.
+func ClassifyProtocolEndpointError(err *types.NewAPIError) (mismatch, refused bool) {
+	status, _ := err.GetUpstreamStatusCode()
+	refused = ProtocolEndpointRefused(err)
+	if status != http.StatusNotFound || refused {
+		return status == http.StatusMethodNotAllowed || status == http.StatusNotFound, refused
+	}
+	switch strings.ToLower(string(err.GetErrorCode())) {
+	case "model_not_found", "model_not_supported", "unsupported_model":
+		return false, false
+	}
+	message := strings.ToLower(err.Error())
+	modelMissing := strings.Contains(message, "model not found") ||
+		strings.Contains(message, "model does not exist") ||
+		strings.Contains(message, "unknown model") ||
+		(strings.Contains(message, "model") && strings.Contains(message, "is not supported by") && strings.Contains(message, "account"))
+	return !modelMissing, false
+}
+
 // ProtocolEndpointRefused only recognizes explicit endpoint refusals before status mapping.
 func ProtocolEndpointRefused(apiErr *types.NewAPIError) bool {
 	if apiErr == nil {

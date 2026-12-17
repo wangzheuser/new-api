@@ -66,6 +66,10 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 		"status_code":  err.StatusCode,
 		"intermediate": isIntermediate,
 	})
+	service.AppendRequestPath(c, relayInfo, other)
+	if !isIntermediate {
+		service.AppendFailedStreamStatus(relayInfo, other)
+	}
 	service.AppendRelayLogAdminInfo(c, relayInfo, other)
 	service.AppendResponseModelLogInfo(relayInfo, other)
 	service.AppendTaskPluginContextAuditInfo(c, other)

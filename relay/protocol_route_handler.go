@@ -86,9 +86,8 @@ func executeConvertedTextRoute(c *gin.Context, info *relaycommon.RelayInfo, adap
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid upstream response type %T", respValue), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 	if httpResp.StatusCode != http.StatusOK {
-		info.ProtocolEndpointMismatch = httpResp.StatusCode == http.StatusNotFound || httpResp.StatusCode == http.StatusMethodNotAllowed
 		newAPIError := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-		info.ProtocolEndpointRefused = service.ProtocolEndpointRefused(newAPIError)
+		info.ProtocolEndpointMismatch, info.ProtocolEndpointRefused = service.ClassifyProtocolEndpointError(newAPIError)
 		service.ResetStatusCode(newAPIError, c.GetString("status_code_mapping"))
 		return nil, newAPIError
 	}
@@ -217,9 +216,8 @@ func executeNativeTextRoute(c *gin.Context, info *relaycommon.RelayInfo, adaptor
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid upstream response type %T", respValue), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 	if httpResp.StatusCode != http.StatusOK {
-		info.ProtocolEndpointMismatch = httpResp.StatusCode == http.StatusNotFound || httpResp.StatusCode == http.StatusMethodNotAllowed
 		newAPIError := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-		info.ProtocolEndpointRefused = service.ProtocolEndpointRefused(newAPIError)
+		info.ProtocolEndpointMismatch, info.ProtocolEndpointRefused = service.ClassifyProtocolEndpointError(newAPIError)
 		service.ResetStatusCode(newAPIError, c.GetString("status_code_mapping"))
 		return nil, newAPIError
 	}

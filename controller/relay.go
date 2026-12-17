@@ -126,10 +126,10 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 				if !newAPIError.PreserveMessage {
 					newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 				}
+				writeRelayErrorResponse(c, relayFormat, ws, relayInfo, newAPIError)
 				if relayStarted {
 					recordRelayErrorLog(c, relayInfo, newAPIError, relayClientErrorLogContent(newAPIError, relayFormat), rawFinalError, false)
 				}
-				writeRelayErrorResponse(c, relayFormat, ws, relayInfo, newAPIError)
 			}
 		} else if clientResponseError != nil {
 			if !clientResponseError.PreserveMessage {

@@ -60,7 +60,8 @@ func appendBillingSettlementInfo(other *model.LogOther, relayInfo *relaycommon.R
 	})
 }
 
-func appendRequestPath(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+// AppendRequestPath records the client path without query parameters.
+func AppendRequestPath(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
 	if other == nil {
 		return
 	}
@@ -194,7 +195,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	AppendResponseModelLogInfo(relayInfo, other)
 
 	other.MergeAdmin(adminInfo)
-	appendRequestPath(ctx, relayInfo, other)
+	AppendRequestPath(ctx, relayInfo, other)
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	AppendStreamStatus(relayInfo, other)
@@ -307,6 +308,15 @@ func appendParamOverrideInfo(relayInfo *relaycommon.RelayInfo, other *model.LogO
 
 // AppendStreamStatus adds protocol terminal and transport end details to a log payload.
 func AppendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+	appendStreamStatus(relayInfo, other, false)
+}
+
+// AppendFailedStreamStatus omits raw transport errors from the public failure log.
+func AppendFailedStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+	appendStreamStatus(relayInfo, other, true)
+}
+
+func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther, failed bool) {
 	if relayInfo == nil || other == nil || !relayInfo.IsStream {
 		return
 	}
@@ -325,7 +335,7 @@ func AppendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	terminalEvent, terminalStatus := ss.Terminal()
 	errorCount, errorMessages := ss.ErrorMessages()
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() || terminalStatus == "failed" {
+	if failed || !ss.IsNormalEnd() || ss.HasErrors() || terminalStatus == "failed" {
 		status = "error"
 	}
 	streamInfo := map[string]interface{}{
@@ -353,7 +363,7 @@ func AppendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		streamInfo["partial_prompt_tokens"] = partialUsage.PromptTokens
 		streamInfo["partial_completion_tokens"] = partialUsage.CompletionTokens
 	}
-	if endErr != nil {
+	if !failed && endErr != nil {
 		streamInfo["end_error"] = endErr.Error()
 	}
 	if terminalEvent != "" {
@@ -369,7 +379,7 @@ func AppendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	}
 	if errorCount > 0 {
 		streamInfo["error_count"] = errorCount
-		if relayInfo.RelayFormat == types.RelayFormatOpenAIResponses || relayInfo.RelayFormat == types.RelayFormatOpenAIResponsesCompaction {
+		if failed || relayInfo.RelayFormat == types.RelayFormatOpenAIResponses || relayInfo.RelayFormat == types.RelayFormatOpenAIResponsesCompaction {
 			streamInfo["errors"] = []string{"upstream response stream failed"}
 		} else {
 			streamInfo["errors"] = errorMessages
@@ -525,7 +535,7 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData hosttypes.P
 	if priceData.GroupRatioInfo.HasSpecialRatio {
 		other.SetPublic("user_group_ratio", priceData.GroupRatioInfo.GroupSpecialRatio)
 	}
-	appendRequestPath(nil, relayInfo, other)
+	AppendRequestPath(nil, relayInfo, other)
 	return other
 }
 
