@@ -32,10 +32,29 @@ func ResolveModelInputModalities(requestedModel string, channelSettings dto.Chan
 	return nil, false, InputModalitySourceUnconfigured
 }
 
-// AllowsImageInput applies the compatibility default when neither scope declares the model.
-func AllowsImageInput(requestedModel string, channelSettings dto.ChannelSettings) bool {
-	modalities, configured, _ := ResolveModelInputModalities(requestedModel, channelSettings)
-	return !configured || slices.Contains(modalities, types.InputModalityImage)
+// InputFilter snapshots global defaults once per selection. Legacy channel
+// settings still define image support but inherit the document policy.
+func InputFilter(model string, required []types.InputModality) func(dto.ChannelSettings) bool {
+	global, configured, _ := ResolveModelInputModalities(model, dto.ChannelSettings{})
+	needsImage := slices.Contains(required, types.InputModalityImage)
+	needsDocument := slices.Contains(required, types.InputModalityDocument)
+	return func(settings dto.ChannelSettings) bool {
+		channel, override := settings.ModelInputModalities[model]
+		images := global
+		if override {
+			images = channel
+		}
+		if needsImage && (configured || override) && !slices.Contains(images, types.InputModalityImage) {
+			return false
+		}
+		if !needsDocument || slices.Contains(channel, types.InputModalityDocument) {
+			return true
+		}
+		if slices.Contains(channel, types.InputModalityNoDocument) {
+			return false
+		}
+		return !slices.Contains(global, types.InputModalityNoDocument)
+	}
 }
 
 // ValidateModelInputModalitiesJSON validates one global option value before persistence.

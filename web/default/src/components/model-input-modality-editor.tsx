@@ -24,6 +24,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import {
   buildGlobalInputModalityModelOptions,
@@ -36,7 +37,8 @@ import {
   normalizeModelInputModalities,
   removeModelInputModalityDeclaration,
   resolveModelInputModalities,
-  setGlobalModelInputModalityDeclaration,
+  setDocumentInput,
+  setModelImageInput,
   type ModelInputModalities,
   type ModelInputModalityNameError,
 } from '@/lib/model-input-modalities'
@@ -67,6 +69,44 @@ export function ModelInputModalityEditor(props: ModelInputModalityEditorProps) {
     return <ChannelInputModalityEditor {...props} />
   }
   return <GlobalInputModalityEditor {...props} />
+}
+
+function DocumentInputSelect(
+  props: ScopedInputModalityEditorProps & { model: string; channel?: boolean }
+) {
+  const { t } = useTranslation()
+  const policy = props.value[props.model]?.find(
+    (item) => item === 'document' || item === 'no_document'
+  )
+  const inherited = props.globalValue?.[props.model]?.includes('no_document')
+    ? t('Disabled')
+    : t('Enabled')
+  return (
+    <label className='flex min-w-0 flex-wrap items-center gap-2 text-sm'>
+      {t('Document input')}
+      <NativeSelect
+        size='sm'
+        className='max-w-full'
+        aria-label={t('Document input for {{model}}', { model: props.model })}
+        value={policy ?? 'inherit'}
+        disabled={props.disabled}
+        onChange={(event) =>
+          props.onChange(
+            setDocumentInput(props.model, props.value, event.target.value)
+          )
+        }
+      >
+        <NativeSelectOption value='inherit'>
+          {props.channel ? t('Inherit global settings') : t('Default')} (
+          {inherited})
+        </NativeSelectOption>
+        <NativeSelectOption value='document'>{t('Enabled')}</NativeSelectOption>
+        <NativeSelectOption value='no_document'>
+          {t('Disabled')}
+        </NativeSelectOption>
+      </NativeSelect>
+    </label>
+  )
 }
 
 /** Render searchable global declarations with stable model-name editing. */
@@ -110,9 +150,7 @@ function GlobalInputModalityEditor(props: ScopedInputModalityEditorProps) {
   }
 
   const updateModel = (model: string, imageEnabled?: boolean) => {
-    props.onChange(
-      setGlobalModelInputModalityDeclaration(model, props.value, imageEnabled)
-    )
+    props.onChange(setModelImageInput(model, props.value, imageEnabled))
   }
 
   const removeModel = (model: string) => {
@@ -318,7 +356,7 @@ function GlobalInputModalityEditor(props: ScopedInputModalityEditorProps) {
                       </p>
                     )}
                   </div>
-                  <div className='flex min-h-8 shrink-0 items-center justify-between gap-2 sm:justify-end'>
+                  <div className='flex min-h-8 flex-wrap items-center justify-between gap-2 sm:justify-end'>
                     <Badge variant='outline'>{t('Text')}</Badge>
                     <div className='flex items-center gap-2'>
                       <span className='text-sm'>{t('Image input')}</span>
@@ -341,6 +379,9 @@ function GlobalInputModalityEditor(props: ScopedInputModalityEditorProps) {
                     >
                       <Trash2 className='h-4 w-4' aria-hidden='true' />
                     </Button>
+                  </div>
+                  <div className='sm:col-span-2'>
+                    <DocumentInputSelect {...props} model={model} />
                   </div>
                 </div>
               )
@@ -457,7 +498,7 @@ function ChannelInputModalityEditor(props: ScopedInputModalityEditorProps) {
   )
 }
 
-/** Render one channel model with independent override and image controls. */
+/** Render one channel model with independent image and document controls. */
 function ChannelInputModalityRow(props: ChannelInputModalityRowProps) {
   const { t } = useTranslation()
   const globalValue = props.globalValue || {}
@@ -478,16 +519,11 @@ function ChannelInputModalityRow(props: ChannelInputModalityRowProps) {
   }
 
   const updateModel = (imageAllowed: boolean) => {
-    props.onChange(
-      normalizeModelInputModalities({
-        ...props.value,
-        [props.model]: imageAllowed ? ['text', 'image'] : ['text'],
-      })
-    )
+    props.onChange(setModelImageInput(props.model, props.value, imageAllowed))
   }
 
   return (
-    <div className='border-border/60 bg-muted/20 grid gap-3 rounded-lg border px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center'>
+    <div className='border-border/60 bg-muted/20 grid gap-3 rounded-lg border px-4 py-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] xl:items-center'>
       <div className='min-w-0 space-y-2'>
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
           <span className='truncate text-sm font-medium'>{props.model}</span>
@@ -541,6 +577,11 @@ function ChannelInputModalityRow(props: ChannelInputModalityRowProps) {
             onCheckedChange={updateModel}
           />
         </div>
+        <DocumentInputSelect
+          {...props}
+          channel
+          disabled={props.disabled || !overridden}
+        />
       </div>
     </div>
   )

@@ -150,7 +150,7 @@ func Distribute() func(c *gin.Context) {
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
 				}
-				if relayFormat != "" && constraints.ImageInputModel != "" {
+				if relayFormat != "" && constraints.InputModel != "" {
 					abortWithRelayHTTPError(c, relayFormat, selectErr.StatusCode, selectErr.Code, message)
 				} else {
 					abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
@@ -176,13 +176,13 @@ func Distribute() func(c *gin.Context) {
 			}
 			_, pinned, _ := constraints.ResolvedPin()
 			failedChannel := channel
-			imageRouting := constraints.ImageInputModel != ""
+			inputRouting := constraints.InputModel != ""
 			busy := service.ChannelKeyConcurrencyBusy(c)
 			canReselect := busy || setupErr.GetErrorCode() == types.ErrorCodeChannelNoAvailableKey
 			if canReselect && failedChannel != nil && !pinned &&
-				!service.ShouldSkipRetryAfterChannelAffinityFailure(c) && (busy || imageRouting || retryParam.GetRetry() < common.RetryTimes) {
+				!service.ShouldSkipRetryAfterChannelAffinityFailure(c) && (busy || inputRouting || retryParam.GetRetry() < common.RetryTimes) {
 				retryParam.ExcludedChannelIDs[failedChannel.Id] = struct{}{}
-				if !busy && !imageRouting {
+				if !busy && !inputRouting {
 					retryParam.IncreaseRetry()
 				}
 				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, retryParam)
@@ -198,7 +198,7 @@ func Distribute() func(c *gin.Context) {
 			if service.ChannelKeyConcurrencyBusy(c) {
 				status, code = http.StatusServiceUnavailable, service.ErrorCodeChannelKeyConcurrencyBusy
 			}
-			if relayFormat != "" && constraints.ImageInputModel != "" {
+			if relayFormat != "" && constraints.InputModel != "" {
 				abortWithRelayHTTPError(c, relayFormat, status, code, setupErr.MaskSensitiveError())
 			} else {
 				abortWithOpenAiMessage(c, status, setupErr.Error(), code)

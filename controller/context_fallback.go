@@ -104,8 +104,8 @@ func prepareContextFallback(c *gin.Context, info *relaycommon.RelayInfo, request
 		if !common.StringsContains(sourceChannel.GetModels(), rule.FallbackModel) {
 			return nil, contextFallbackChannelError(fmt.Errorf("no available channel for the requested model"))
 		}
-		if imageErr := service.CheckChannelImageInput(c, sourceChannel, rule.FallbackModel); imageErr != nil {
-			return nil, imageErr
+		if inputErr := service.CheckChannelInputs(c, sourceChannel, rule.FallbackModel); inputErr != nil {
+			return nil, inputErr
 		}
 		decision.TargetChannelID = sourceChannelID
 	} else {
@@ -220,8 +220,8 @@ func selectContextFallbackTarget(c *gin.Context, info *relaycommon.RelayInfo, re
 	group := contextFallbackRoutingGroup(c, info)
 	if len(decision.TargetChannelIDs) > 0 {
 		used := usedChannelIDSet(c)
-		var imageErr *types.NewAPIError
-		hasUsableImage := false
+		var inputErr *types.NewAPIError
+		hasCompatibleChannel := false
 		for _, channelID := range decision.TargetChannelIDs {
 			if channelID == decision.SourceChannelID {
 				continue
@@ -233,22 +233,22 @@ func selectContextFallbackTarget(c *gin.Context, info *relaycommon.RelayInfo, re
 			if err != nil || !contextFallbackTargetEligible(channel, group, decision.FallbackModel, c.Request.URL.Path, info.IsStream) {
 				continue
 			}
-			if candidateErr := service.CheckChannelImageInput(c, channel, decision.FallbackModel); candidateErr != nil {
+			if candidateErr := service.CheckChannelInputs(c, channel, decision.FallbackModel); candidateErr != nil {
 				if candidateErr.GetErrorCode() == types.ErrorCodeUnsupportedInputModality {
-					imageErr = candidateErr
+					inputErr = candidateErr
 				} else {
-					hasUsableImage = true
+					hasCompatibleChannel = true
 				}
 				continue
 			}
 			if service.IsChannelRoutingBlocked(channel, decision.FallbackModel) {
-				hasUsableImage = true
+				hasCompatibleChannel = true
 				continue
 			}
 			return channel, nil
 		}
-		if imageErr != nil && !hasUsableImage {
-			return nil, imageErr
+		if inputErr != nil && !hasCompatibleChannel {
+			return nil, inputErr
 		}
 		return nil, contextFallbackChannelError(fmt.Errorf("no available channel for the requested model"))
 	}
@@ -267,8 +267,8 @@ func selectContextFallbackTarget(c *gin.Context, info *relaycommon.RelayInfo, re
 		candidateParam.Retry = &retryValue
 		channel, _, _, err := service.CacheGetRandomSatisfiedChannelWithRoute(&candidateParam)
 		if err != nil {
-			if imageErr, ok := err.(*types.NewAPIError); ok {
-				return nil, imageErr
+			if inputErr, ok := err.(*types.NewAPIError); ok {
+				return nil, inputErr
 			}
 			return nil, contextFallbackChannelError(err)
 		}

@@ -1,5 +1,7 @@
 package dto
 
+import "github.com/QuantumNous/new-api/types"
+
 type ChannelPinSource string
 
 const (
@@ -52,8 +54,16 @@ type ChannelFilter struct {
 type ChannelConstraints struct {
 	Pins    []ChannelPin
 	Filters []ChannelFilter
-	// ImageInputModel is the original client model when the request contains an image.
-	ImageInputModel string
+	// InputModel is the client model before mapping, only set for non-text input.
+	InputModel     string
+	RequiredInputs []types.InputModality
+}
+
+func (cc *ChannelConstraints) SetInputRequirements(model string, inputs ...types.InputModality) {
+	if len(inputs) == 0 {
+		model = ""
+	}
+	cc.InputModel, cc.RequiredInputs = model, inputs
 }
 
 func (cc *ChannelConstraints) AddPin(p ChannelPin) {

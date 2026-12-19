@@ -75,6 +75,10 @@ func TestResolveModelInputModalities(t *testing.T) {
 }
 
 func TestValidateModelInputModalitiesJSON(t *testing.T) {
+	docs, err := NormalizeModelInputModalitiesJSON(`{"a":["document","text"],"b":["no_document","image","text"]}`)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"a":["text","document"],"b":["text","image","no_document"]}`, docs)
+	require.Error(t, ValidateModelInputModalitiesJSON(`{"a":["text","document","no_document"]}`))
 	require.NoError(t, ValidateModelInputModalitiesJSON(`{"model-a":["text","image"]}`))
 	require.Error(t, ValidateModelInputModalitiesJSON(`{"model-a":["image"]}`))
 	require.Error(t, ValidateModelInputModalitiesJSON(`{"model-a":`))

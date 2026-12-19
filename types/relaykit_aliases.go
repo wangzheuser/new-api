@@ -46,6 +46,8 @@ const (
 	RelayFormatMjProxy                    = kittypes.RelayFormatMjProxy
 	InputModalityText                     = kittypes.InputModalityText
 	InputModalityImage                    = kittypes.InputModalityImage
+	InputModalityDocument                 = kittypes.InputModalityDocument
+	InputModalityNoDocument               = kittypes.InputModalityNoDocument
 	ReasoningHistoryPolicyPreserve        = kittypes.ReasoningHistoryPolicyPreserve
 	ReasoningHistoryPolicyStrip           = kittypes.ReasoningHistoryPolicyStrip
 	MaxModelInputModalityEntries          = kittypes.MaxModelInputModalityEntries

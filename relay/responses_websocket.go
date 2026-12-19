@@ -278,9 +278,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	common.SetContextKey(c, appconstant.ContextKeyRequestStartTime, time.Now())
 	constraints := service.GetChannelConstraints(c)
 	constraints.AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
-	if helper.HasImageInput(c, &create.Request) {
-		constraints.ImageInputModel = modelName
-	}
+	constraints.SetInputRequirements(modelName, helper.RequiredInputModalities(&create.Request)...)
 
 	if s.lockedChannelID != 0 {
 		if apiErr = s.restoreConnectionContext(c, modelName); apiErr != nil {
@@ -701,8 +699,8 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 			return types.NewErrorWithStatusCode(errors.New("the connection channel is no longer allowed for this group and model"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
 	}
-	if imageErr := service.CheckChannelImageInput(c, channel, model); imageErr != nil {
-		return imageErr
+	if inputErr := service.CheckChannelInputs(c, channel, model); inputErr != nil {
+		return inputErr
 	}
 	for key, value := range s.lockedContext {
 		c.Set(string(key), value)
@@ -1115,11 +1113,11 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 		isBusy := setupErr.GetErrorCode() == service.ErrorCodeChannelKeyConcurrencyBusy
 		if isBusy {
 			sawBusyChannel = true
-		} else if constraints.ImageInputModel == "" || setupErr.GetErrorCode() != types.ErrorCodeChannelNoAvailableKey {
+		} else if constraints.InputModel == "" || setupErr.GetErrorCode() != types.ErrorCodeChannelNoAvailableKey {
 			return nil, setupErr
 		}
 		if pinned || service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
-			if isBusy || constraints.ImageInputModel == "" {
+			if isBusy || constraints.InputModel == "" {
 				return nil, setupErr
 			}
 			return nil, types.NewErrorWithStatusCode(setupErr, setupErr.GetErrorCode(), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())

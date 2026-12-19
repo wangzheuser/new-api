@@ -63,11 +63,11 @@ type RetryParam struct {
 	ContextFallbackSourceID        int
 	ExcludedKeyFingerprints        map[int]map[string]struct{}
 	resetNextTry                   bool
-	imageCandidateModel            string
+	compatibleCandidateModel       string
 }
 
-func (p *RetryParam) imageInputModel() string {
-	original := GetChannelConstraints(p.Ctx).ImageInputModel
+func (p *RetryParam) inputModel() string {
+	original := GetChannelConstraints(p.Ctx).InputModel
 	if original == "" {
 		return ""
 	}
@@ -77,9 +77,10 @@ func (p *RetryParam) imageInputModel() string {
 	return p.ModelName
 }
 
-// CheckChannelImageInput protects bound, preferred and explicitly configured channels.
-func CheckChannelImageInput(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
-	if GetChannelConstraints(c).ImageInputModel == "" {
+// CheckChannelInputs protects bound, preferred and explicitly configured channels.
+func CheckChannelInputs(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	constraints := GetChannelConstraints(c)
+	if constraints.InputModel == "" {
 		return nil
 	}
 	requestPath := ""
@@ -87,13 +88,13 @@ func CheckChannelImageInput(c *gin.Context, channel *model.Channel, modelName st
 		requestPath = c.Request.URL.Path
 	}
 	param := RetryParam{Ctx: c, ModelName: modelName, RequestPath: requestPath}
-	name := param.imageInputModel()
+	name := param.inputModel()
 	settings, err := channel.ReadSetting()
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 	}
-	if !model_setting.AllowsImageInput(name, settings) {
-		return types.UnsupportedImageInputError(name)
+	if !model_setting.InputFilter(name, constraints.RequiredInputs)(settings) {
+		return types.UnsupportedInputError(name, constraints.RequiredInputs)
 	}
 	return nil
 }
@@ -217,12 +218,13 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	var err error
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
-	filters := GetChannelConstraints(param.Ctx).Filters
-	imageModel := param.imageInputModel()
+	constraints := GetChannelConstraints(param.Ctx)
+	filters := constraints.Filters
+	inputModel := param.inputModel()
 	var candidateFilter model.ChannelCandidateFilter
-	sawTextOnly := false
-	if imageModel != "" {
-		defaultAllowsImage := model_setting.AllowsImageInput(imageModel, dto.ChannelSettings{})
+	sawIncompatible := false
+	if inputModel != "" {
+		supportsInputs := model_setting.InputFilter(inputModel, constraints.RequiredInputs)
 		_, _, _, textProtocol := ResolveClientTextProtocol(param.RequestPath)
 		checkProtocol := textProtocol && !slices.ContainsFunc(filters, func(filter dto.ChannelFilter) bool {
 			return filter.Kind == dto.FilterResponsesWebSocket
@@ -241,15 +243,11 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 					return false
 				}
 			}
-			allowsImage := defaultAllowsImage
-			if modalities, configured := settings.ModelInputModalities[imageModel]; configured {
-				allowsImage = slices.Contains(modalities, types.InputModalityImage)
-			}
-			if !allowsImage {
-				sawTextOnly = true
+			if !supportsInputs(settings) {
+				sawIncompatible = true
 				return false
 			}
-			param.imageCandidateModel = param.ModelName
+			param.compatibleCandidateModel = param.ModelName
 			return true
 		}
 	}
@@ -379,8 +377,8 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 		}
 	}
-	if channel == nil && sawTextOnly && param.imageCandidateModel != param.ModelName {
-		return nil, selectGroup, types.UnsupportedImageInputError(imageModel)
+	if channel == nil && sawIncompatible && param.compatibleCandidateModel != param.ModelName {
+		return nil, selectGroup, types.UnsupportedInputError(inputModel, constraints.RequiredInputs)
 	}
 	if channel != nil {
 		param.SelectHighestRemainingPriority = false
@@ -414,16 +412,16 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		if channel.Status != common.ChannelStatusEnabled {
 			return nil, "", pinnedChannelUnavailable(pin, http.StatusForbidden, i18n.MsgDistributorChannelDisabled)
 		}
-		if IsChannelRoutingBlocked(channel, modelName) && constraints.ImageInputModel == "" {
+		if IsChannelRoutingBlocked(channel, modelName) && constraints.InputModel == "" {
 			return nil, "", pinnedChannelUnavailable(pin, http.StatusServiceUnavailable, i18n.MsgDistributorChannelDisabled)
 		}
 		if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, constraints.Filters); !ok {
 			return nil, "", &ChannelSelectError{StatusCode: http.StatusBadRequest, Code: types.ErrorCode(kind), MessageID: i18n.MsgDistributorNoAvailableChannel, Params: map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelName}, FilterKind: kind, Channel: channel}
 		}
-		if imageErr := CheckChannelImageInput(c, channel, modelName); imageErr != nil {
-			return nil, "", &ChannelSelectError{StatusCode: imageErr.StatusCode, Code: imageErr.GetErrorCode(), Message: imageErr.MaskSensitiveError()}
+		if inputErr := CheckChannelInputs(c, channel, modelName); inputErr != nil {
+			return nil, "", &ChannelSelectError{StatusCode: inputErr.StatusCode, Code: inputErr.GetErrorCode(), Message: inputErr.MaskSensitiveError()}
 		}
-		if constraints.ImageInputModel != "" && IsChannelRoutingBlocked(channel, modelName) {
+		if constraints.InputModel != "" && IsChannelRoutingBlocked(channel, modelName) {
 			return nil, "", pinnedChannelUnavailable(pin, http.StatusServiceUnavailable, i18n.MsgDistributorChannelDisabled)
 		}
 		return channel, "", nil
@@ -434,7 +432,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		retry.PreferredChannelID = 0
 		preferred, err := model.CacheGetChannel(preferredID)
 		if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled &&
-			!IsChannelRoutingBlocked(preferred, modelName) && CheckChannelImageInput(c, preferred, modelName) == nil {
+			!IsChannelRoutingBlocked(preferred, modelName) && CheckChannelInputs(c, preferred, modelName) == nil {
 			group := usingGroup
 			if group == "auto" {
 				group = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
@@ -487,9 +485,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				}
 			}
 			if channel != nil {
-				if imageErr := CheckChannelImageInput(c, channel, modelName); imageErr != nil {
+				if inputErr := CheckChannelInputs(c, channel, modelName); inputErr != nil {
 					if RequestPolicy(c).SessionMode == "strict" {
-						return nil, "", &ChannelSelectError{StatusCode: imageErr.StatusCode, Code: imageErr.GetErrorCode(), Message: imageErr.MaskSensitiveError()}
+						return nil, "", &ChannelSelectError{StatusCode: inputErr.StatusCode, Code: inputErr.GetErrorCode(), Message: inputErr.MaskSensitiveError()}
 					}
 					channel, selectGroup = nil, ""
 				} else {
@@ -513,8 +511,8 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			var err error
 			channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
 			if err != nil {
-				if imageErr, ok := err.(*types.NewAPIError); ok {
-					return nil, selectGroup, &ChannelSelectError{StatusCode: imageErr.StatusCode, Code: imageErr.GetErrorCode(), Message: imageErr.MaskSensitiveError()}
+				if inputErr, ok := err.(*types.NewAPIError); ok {
+					return nil, selectGroup, &ChannelSelectError{StatusCode: inputErr.StatusCode, Code: inputErr.GetErrorCode(), Message: inputErr.MaskSensitiveError()}
 				}
 				showGroup := usingGroup
 				if usingGroup == "auto" {

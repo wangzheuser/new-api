@@ -198,7 +198,7 @@ func TestGetChannelRejectsRetryChannelByRequestedModel(t *testing.T) {
 		Retry:       common.GetPointer(0),
 	}
 
-	service.GetChannelConstraints(ctx).ImageInputModel = info.GetRequestedModelName()
+	service.GetChannelConstraints(ctx).SetInputRequirements(info.GetRequestedModelName(), types.InputModalityImage)
 	selected, err := getChannel(ctx, info, retry)
 	assert.Nil(t, selected)
 	require.NotNil(t, err)

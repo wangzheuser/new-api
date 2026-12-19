@@ -20,7 +20,8 @@ import { z } from 'zod'
 
 export const MAX_MODEL_INPUT_MODALITY_ENTRIES = 256
 
-export type InputModality = 'text' | 'image'
+const inputTypes = ['text', 'image', 'document', 'no_document'] as const
+export type InputModality = (typeof inputTypes)[number]
 export type ModelInputModalities = Record<string, InputModality[]>
 export type InputModalityConfigSource = 'channel' | 'global' | 'unconfigured'
 export type ModelInputModalityNameError =
@@ -35,7 +36,10 @@ export type ChannelInputModalityModelGroups = {
 }
 
 const inputModalitiesSchema = z
-  .array(z.enum(['text', 'image']))
+  .array(z.enum(inputTypes))
+  .refine(
+    (items) => !(items.includes('document') && items.includes('no_document'))
+  )
   .min(1)
   .refine((modalities) => modalities.includes('text'))
   .refine((modalities) => new Set(modalities).size === modalities.length)
@@ -71,9 +75,9 @@ export function normalizeModelInputModalities(
   const models = Object.keys(value).sort()
   for (const model of models) {
     const modalities = value[model] || []
-    normalized[model] = modalities.includes('image')
-      ? ['text', 'image']
-      : ['text']
+    normalized[model] = inputTypes.filter(
+      (kind) => kind === 'text' || modalities.includes(kind)
+    )
   }
   return normalized
 }
@@ -226,29 +230,42 @@ export function parseInputModalityModelMapping(
   return mapping
 }
 
-/** Save a global declaration. New declarations default to image input. */
-export function setGlobalModelInputModalityDeclaration(
+/** Change image input without touching the independent document policy. */
+export function setModelImageInput(
   model: string,
   value: ModelInputModalities,
   imageEnabled = true
 ): ModelInputModalities {
-  return normalizeModelInputModalities({
-    ...value,
-    [model]: imageEnabled ? ['text', 'image'] : ['text'],
-  })
+  const next: InputModality[] = (value[model] || []).filter(
+    (kind) => kind !== 'image'
+  )
+  if (imageEnabled) next.push('image')
+  return normalizeModelInputModalities({ ...value, [model]: next })
 }
 
-/** Enable one channel override, copying an exact global declaration when present. */
+export function setDocumentInput(
+  model: string,
+  value: ModelInputModalities,
+  policy: string
+): ModelInputModalities {
+  const next: InputModality[] = (value[model] || []).filter(
+    (kind) => kind !== 'document' && kind !== 'no_document'
+  )
+  if (policy === 'document' || policy === 'no_document') next.push(policy)
+  return normalizeModelInputModalities({ ...value, [model]: next })
+}
+
+/** Copy the effective image setting; document input inherits until explicitly set. */
 export function enableChannelInputModalityOverride(
   model: string,
   channelValue: ModelInputModalities,
   globalValue: ModelInputModalities
 ): ModelInputModalities {
-  const inherited = globalValue[model]
-  return normalizeModelInputModalities({
-    ...channelValue,
-    [model]: inherited || ['text', 'image'],
-  })
+  return setModelImageInput(
+    model,
+    channelValue,
+    globalValue[model]?.includes('image') ?? true
+  )
 }
 
 /** Remove one model declaration so a channel value resumes global inheritance. */

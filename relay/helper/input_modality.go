@@ -19,11 +19,50 @@ const maxInputModalityInspectionDepth = 32
 
 // DetectInputModalities returns the stable set of modalities present in one parsed LLM request.
 func DetectInputModalities(request any) []types.InputModality {
-	modalities := []types.InputModality{types.InputModalityText}
+	return append([]types.InputModality{types.InputModalityText}, RequiredInputModalities(request)...)
+}
+
+// RequiredInputModalities returns only the non-text inputs that constrain routing.
+func RequiredInputModalities(request any) []types.InputModality {
+	var inputs []types.InputModality
 	if requestContainsImage(request) {
-		modalities = append(modalities, types.InputModalityImage)
+		inputs = append(inputs, types.InputModalityImage)
 	}
-	return modalities
+	switch r := request.(type) {
+	case *rootdto.ClaudeRequest:
+		for _, message := range r.Messages {
+			if containsClaudeDocument(message.Content, 0) {
+				return append(inputs, types.InputModalityDocument)
+			}
+		}
+	case *kitdto.ClaudeRequest:
+		for _, message := range r.Messages {
+			if containsClaudeDocument(message.Content, 0) {
+				return append(inputs, types.InputModalityDocument)
+			}
+		}
+	}
+	return inputs
+}
+
+// Only descend through content blocks, never arbitrary tool arguments or metadata.
+func containsClaudeDocument(content any, depth int) bool {
+	if depth > maxInputModalityInspectionDepth {
+		return false
+	}
+	blocks, _ := content.([]any)
+	for _, raw := range blocks {
+		block, _ := raw.(map[string]any)
+		switch block["type"] {
+		case "document":
+			return true
+		case "tool_result":
+			if containsClaudeDocument(block["content"], depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 const inputModalityRequestKey = "validated_input_modality_request"
@@ -32,46 +71,39 @@ type inputModalityRequest struct {
 	format   types.RelayFormat
 	request  kitdto.Request
 	err      error
-	hasImage bool
+	required []types.InputModality
 }
 
-// PrepareInputModalityRouting detects images and leaves validation errors to the relay handler.
+// PrepareInputModalityRouting leaves validation errors to the relay handler.
 func PrepareInputModalityRouting(c *gin.Context, format types.RelayFormat, modelName string) {
 	request, err := GetAndValidateRequest(c, format)
-	hasImage := err == nil && requestContainsImage(request)
-	c.Set(inputModalityRequestKey, inputModalityRequest{format: format, request: request, err: err, hasImage: hasImage})
-	if hasImage {
+	prepared := inputModalityRequest{format: format, request: request, err: err}
+	if err == nil {
+		prepared.required = RequiredInputModalities(request)
 		if compact, ok := request.(*kitdto.OpenAIResponsesCompactionRequest); ok {
 			modelName = compact.Model
 		}
-		service.GetChannelConstraints(c).ImageInputModel = modelName
+		service.GetChannelConstraints(c).SetInputRequirements(modelName, prepared.required...)
 	}
+	c.Set(inputModalityRequestKey, prepared)
 }
 
-// HasImageInput reuses the detection result when the request was prepared before selection.
-func HasImageInput(c *gin.Context, request kitdto.Request) bool {
-	if value, ok := c.Get(inputModalityRequestKey); ok {
-		if prepared := value.(inputModalityRequest); prepared.request == request {
-			return prepared.hasImage
-		}
-	}
-	return requestContainsImage(request)
-}
-
-// ValidateRequestInputModalities applies the selected channel and global capability declaration.
+// ValidateRequestInputModalities also covers handlers entered without distributor middleware.
 func ValidateRequestInputModalities(c *gin.Context, requestedModel string, request any) *types.NewAPIError {
-	channelSettings, _ := common.GetContextKeyType[rootdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
-	if model_setting.AllowsImageInput(requestedModel, channelSettings) {
+	var required []types.InputModality
+	value, _ := c.Get(inputModalityRequestKey)
+	if prepared, ok := value.(inputModalityRequest); ok && prepared.request == request {
+		required = prepared.required
+	} else {
+		required = RequiredInputModalities(request)
+		service.GetChannelConstraints(c).SetInputRequirements(requestedModel, required...)
+	}
+	if len(required) == 0 {
 		return nil
 	}
-	hasImage := false
-	if parsed, ok := request.(kitdto.Request); ok {
-		hasImage = HasImageInput(c, parsed)
-	} else {
-		hasImage = requestContainsImage(request)
-	}
-	if hasImage {
-		return types.UnsupportedImageInputError(requestedModel)
+	channelSettings, _ := common.GetContextKeyType[rootdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	if !model_setting.InputFilter(requestedModel, required)(channelSettings) {
+		return types.UnsupportedInputError(requestedModel, required)
 	}
 	return nil
 }

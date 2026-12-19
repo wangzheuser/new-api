@@ -23,6 +23,28 @@ func TestDetectInputModalities(t *testing.T) {
 		want    []types.InputModality
 	}{
 		{
+			name: "Claude history with document and tool result image",
+			request: &dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+				{Role: "user", Content: []any{map[string]any{"type": "document"}}},
+				{Role: "user", Content: []any{map[string]any{"type": "tool_result", "content": []any{map[string]any{"type": "image"}}}}},
+			}},
+			want: []types.InputModality{"text", "image", "document"},
+		},
+		{
+			name: "Claude nested tool result document",
+			request: &dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+				{Role: "user", Content: []any{map[string]any{"type": "tool_result", "content": []any{map[string]any{"type": "document"}}}}},
+			}},
+			want: []types.InputModality{"text", "document"},
+		},
+		{
+			name: "Claude tool arguments are not content blocks",
+			request: &dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+				{Role: "assistant", Content: []any{map[string]any{"type": "tool_use", "input": map[string]any{"type": "document"}}}},
+			}},
+			want: []types.InputModality{"text"},
+		},
+		{
 			name: "chat text",
 			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{{
 				Role: "user", Content: "hello",
@@ -158,9 +180,34 @@ func TestDetectImageInputInParsedGeminiRequests(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var request kitdto.GeminiChatRequest
 			require.NoError(t, common.UnmarshalJsonStr(tc.json, &request))
-			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-			assert.Equal(t, tc.wantImage, HasImageInput(ctx, &request))
+			assert.Equal(t, tc.wantImage, requestContainsImage(&request))
 		})
+	}
+}
+
+func TestClaudeMixedInputRequiresBothCapabilities(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	var request kitdto.ClaudeRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"messages":[{"role":"user","content":[{"type":"image"},{"type":"tool_result","content":[{"type":"document"}]}]}]}`, &request))
+	for _, tc := range []struct {
+		modalities []types.InputModality
+		allowed    bool
+	}{
+		{[]types.InputModality{"text", "document"}, false},
+		{[]types.InputModality{"text", "image", "no_document"}, false},
+		{[]types.InputModality{"text", "image", "document"}, true},
+	} {
+		common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{
+			ModelInputModalities: types.ModelInputModalities{"model": tc.modalities},
+		})
+		err := ValidateRequestInputModalities(ctx, "model", &request)
+		if tc.allowed {
+			require.Nil(t, err)
+		} else {
+			require.NotNil(t, err)
+			assert.Equal(t, types.ErrorCodeUnsupportedInputModality, err.GetErrorCode())
+			assert.True(t, types.IsSkipRetryError(err))
+		}
 	}
 }
 

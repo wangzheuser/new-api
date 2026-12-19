@@ -34,12 +34,44 @@ import {
   parseModelInputModalitiesWithStatus,
   removeModelInputModalityDeclaration,
   resolveModelInputModalities,
-  setGlobalModelInputModalityDeclaration,
+  setDocumentInput,
+  setModelImageInput,
   stringifyModelInputModalities,
   type ModelInputModalities,
 } from './model-input-modalities'
 
 describe('model input modality persistence helpers', () => {
+  test('editing image input preserves document overrides and rejects conflicting declarations', () => {
+    const saved = parseModelInputModalities({
+      A: ['document', 'text'],
+      B: ['no_document', 'text'],
+    })
+    assert.deepEqual(setModelImageInput('A', saved, true), {
+      A: ['text', 'image', 'document'],
+      B: ['text', 'no_document'],
+    })
+    assert.equal(
+      modelInputModalitiesSchema.safeParse({
+        A: ['text', 'document', 'no_document'],
+      }).success,
+      false
+    )
+  })
+
+  test('switching document input to disabled and back to inherited keeps the image setting', () => {
+    const initial = enableChannelInputModalityOverride(
+      'A',
+      {},
+      { A: ['text', 'image', 'no_document'] }
+    )
+    assert.deepEqual(initial, { A: ['text', 'image'] })
+    const allowed = setDocumentInput('A', initial, 'document')
+    assert.deepEqual(allowed.A, ['text', 'image', 'document'])
+    const denied = setDocumentInput('A', allowed, 'no_document')
+    assert.deepEqual(denied.A, ['text', 'image', 'no_document'])
+    assert.deepEqual(setDocumentInput('A', denied, 'inherit'), initial)
+  })
+
   test('normalizes model keys and modalities into a stable JSON value', () => {
     const value: ModelInputModalities = {
       VISION_MODEL: ['image', 'text'],
@@ -199,11 +231,11 @@ describe('model input modality resolution', () => {
   })
 
   test('adds a global model with images enabled and restores the default after removal', () => {
-    const created = setGlobalModelInputModalityDeclaration('NEW', {
+    const created = setModelImageInput('NEW', {
       EXISTING: ['text'],
     })
     assert.deepEqual(created, { EXISTING: ['text'], NEW: ['text', 'image'] })
-    const saved = setGlobalModelInputModalityDeclaration('NEW', created, false)
+    const saved = setModelImageInput('NEW', created, false)
     assert.deepEqual(
       parseModelInputModalities(stringifyModelInputModalities(saved)).NEW,
       ['text']

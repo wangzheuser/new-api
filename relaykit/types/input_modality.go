@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -13,8 +14,11 @@ const (
 type InputModality string
 
 const (
-	InputModalityText  InputModality = "text"
-	InputModalityImage InputModality = "image"
+	InputModalityText     InputModality = "text"
+	InputModalityImage    InputModality = "image"
+	InputModalityDocument InputModality = "document"
+	// Legacy text/image declarations never specified document support.
+	InputModalityNoDocument InputModality = "no_document"
 )
 
 type ModelInputModalities map[string][]InputModality
@@ -34,7 +38,7 @@ func (m ModelInputModalities) Validate() error {
 		seen := make(map[InputModality]struct{}, len(modalities))
 		hasText := false
 		for _, modality := range modalities {
-			if modality != InputModalityText && modality != InputModalityImage {
+			if modality != InputModalityText && modality != InputModalityImage && modality != InputModalityDocument && modality != InputModalityNoDocument {
 				return fmt.Errorf("invalid input modality %q for model %s", modality, model)
 			}
 			if _, exists := seen[modality]; exists {
@@ -44,6 +48,11 @@ func (m ModelInputModalities) Validate() error {
 			if modality == InputModalityText {
 				hasText = true
 			}
+		}
+		_, allow := seen[InputModalityDocument]
+		_, deny := seen[InputModalityNoDocument]
+		if allow && deny {
+			return fmt.Errorf("conflicting document input settings for model %s", model)
 		}
 		if !hasText {
 			return fmt.Errorf("text input modality is required for model %s", model)
@@ -56,10 +65,9 @@ func (m ModelInputModalities) Normalized() ModelInputModalities {
 	normalized := make(ModelInputModalities, len(m))
 	for model, modalities := range m {
 		normalized[model] = []InputModality{InputModalityText}
-		for _, modality := range modalities {
-			if modality == InputModalityImage {
-				normalized[model] = append(normalized[model], InputModalityImage)
-				break
+		for _, modality := range []InputModality{InputModalityImage, InputModalityDocument, InputModalityNoDocument} {
+			if slices.Contains(modalities, modality) {
+				normalized[model] = append(normalized[model], modality)
 			}
 		}
 	}

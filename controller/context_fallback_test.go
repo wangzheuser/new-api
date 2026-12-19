@@ -223,7 +223,7 @@ func TestGetChannelContextFallbackSameChannelStaysOnSource(t *testing.T) {
 	settings.ModelInputModalities = projecttypes.ModelInputModalities{"MODEL_B": {projecttypes.InputModalityText}}
 	source.SetSetting(settings)
 	require.NoError(t, db.Model(source).Update("setting", source.Setting).Error)
-	service.GetChannelConstraints(c).ImageInputModel = "MODEL_A"
+	service.GetChannelConstraints(c).SetInputRequirements("MODEL_A", projecttypes.InputModalityImage)
 	selected, apiErr = getChannel(c, info, &service.RetryParam{Ctx: c, ModelName: "MODEL_B", Retry: &retry})
 	assert.Nil(t, selected)
 	require.NotNil(t, apiErr)
@@ -286,7 +286,7 @@ func TestPrepareContextFallbackCrossChannelUsesTargetPrompt(t *testing.T) {
 	targetSettings.ModelInputModalities = projecttypes.ModelInputModalities{"MODEL_B": {projecttypes.InputModalityText}}
 	target.SetSetting(targetSettings)
 	require.NoError(t, db.Model(target).Update("setting", target.Setting).Error)
-	service.GetChannelConstraints(c).ImageInputModel = "MODEL_A"
+	service.GetChannelConstraints(c).SetInputRequirements("MODEL_A", projecttypes.InputModalityImage)
 	selected, apiErr := selectContextFallbackTarget(c, info, &service.RetryParam{Ctx: c, ModelName: "MODEL_B"})
 	require.NotNil(t, apiErr)
 	assert.Nil(t, selected)

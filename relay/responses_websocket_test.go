@@ -187,7 +187,7 @@ func TestSelectResponsesWSChannelRetriesBusyChannelsAndPreservesPins(t *testing.
 	service.ReleaseChannelKeyConcurrencyLease(c)
 
 	c = newContext()
-	service.GetChannelConstraints(c).ImageInputModel = "ws-model"
+	service.GetChannelConstraints(c).SetInputRequirements("ws-model", types.InputModalityImage)
 	params = &service.RetryParam{Ctx: c, ModelName: "ws-model", TokenGroup: "default", PreferredChannelID: busy.Id}
 	selected, apiErr = selectResponsesWSChannel(c, "ws-model", params)
 	require.Nil(t, apiErr)
@@ -518,7 +518,7 @@ func TestSelectResponsesWSChannelHonorsStrictSessionBinding(t *testing.T) {
 
 	strict = newSessionContext()
 	affinity.SessionMode = "strict"
-	service.GetChannelConstraints(strict).ImageInputModel = "ws-model"
+	service.GetChannelConstraints(strict).SetInputRequirements("ws-model", types.InputModalityImage)
 	channel, apiErr = selectResponsesWSChannel(strict, "ws-model", &service.RetryParam{Ctx: strict, ModelName: "ws-model", TokenGroup: "default"})
 	require.NotNil(t, apiErr)
 	assert.Equal(t, types.ErrorCodeUnsupportedInputModality, apiErr.GetErrorCode())
@@ -529,7 +529,7 @@ func TestSelectResponsesWSChannelHonorsStrictSessionBinding(t *testing.T) {
 
 	prefer = newSessionContext()
 	affinity.SessionMode = "prefer"
-	service.GetChannelConstraints(prefer).ImageInputModel = "ws-model"
+	service.GetChannelConstraints(prefer).SetInputRequirements("ws-model", types.InputModalityImage)
 	channel, apiErr = selectResponsesWSChannel(prefer, "ws-model", &service.RetryParam{Ctx: prefer, ModelName: "ws-model", TokenGroup: "default"})
 	require.Nil(t, apiErr)
 	require.NotNil(t, channel)

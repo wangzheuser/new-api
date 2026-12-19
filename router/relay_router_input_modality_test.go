@@ -402,3 +402,65 @@ func TestRelayRouterRoutesImageInputBeforePriority(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayRouterRoutesClaudeDocumentBeforePriority(t *testing.T) {
+	fixture := setupRelayInputModalityRouter(t, os.Getenv("NEW_API_DOCUMENT_ROUTING_TEST_DSN"))
+	const doc = `{"type":"document","source":{"type":"text","media_type":"text/plain","data":"fixture-document"}}`
+	const body = `{"model":"source","max_tokens":16,"messages":[{"role":"user","content":[` + doc + `]}]}`
+	calls := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		calls <- r.URL.Path + " " + string(data)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_doc","type":"message","role":"assistant","model":"source","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":1}}`)
+	}))
+	t.Cleanup(server.Close)
+	high := fixture.textChannel
+	high.Type = constant.ChannelTypeAnthropic
+	high.BaseURL = common.GetPointer(server.URL + "/high")
+	high.Priority = common.GetPointer(int64(100))
+	require.NoError(t, high.Update())
+	global := model_setting.GetGlobalSettings()
+	previous := global.ModelInputModalities
+	t.Cleanup(func() { global.ModelInputModalities = previous })
+	global.ModelInputModalities = types.ModelInputModalities{"source": {"text", "image", "no_document"}}
+	send := func(path, token string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-api-key", token)
+		req.Header.Set("anthropic-version", "2023-06-01")
+		fixture.router.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
+		out := send(path, fixture.unpinnedToken)
+		require.Equal(t, http.StatusBadRequest, out.Code, out.Body.String())
+		assert.Contains(t, assertClaudeInputModalityError(t, out.Body.Bytes()), "document")
+		assert.Empty(t, calls)
+	}
+	low := &model.Channel{Type: constant.ChannelTypeAnthropic, Status: common.ChannelStatusEnabled, Group: high.Group, Models: high.Models, Name: "docs", Key: "fixture-doc", BaseURL: common.GetPointer(server.URL + "/low"), Priority: common.GetPointer(int64(10))}
+	low.SetSetting(dto.ChannelSettings{ModelInputModalities: types.ModelInputModalities{"source": {"text", "document"}}})
+	require.NoError(t, low.Insert())
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		if cached {
+			model.InitChannelCache()
+		}
+		out := send("/v1/messages", fixture.credential)
+		require.Equal(t, http.StatusBadRequest, out.Code, out.Body.String())
+		assert.Contains(t, assertClaudeInputModalityError(t, out.Body.Bytes()), "document")
+		out = send("/v1/messages", fixture.unpinnedToken)
+		require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+		require.Len(t, calls, 1)
+		call := <-calls
+		assert.Contains(t, call, "/low/v1/messages")
+		assert.Contains(t, call, "fixture-document")
+	}
+	global.ModelInputModalities = nil
+	out := send("/v1/messages", fixture.unpinnedToken)
+	require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+	require.Len(t, calls, 1)
+	assert.Contains(t, <-calls, "/high/v1/messages")
+}

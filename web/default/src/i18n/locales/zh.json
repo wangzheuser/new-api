@@ -1687,6 +1687,8 @@
     "Do regex replacement in the target field": "在目标字段里做正则替换",
     "Do string replacement in the target field": "在目标字段里做字符串替换",
     "Docs": "文档",
+    "Document input": "文档输入",
+    "Document input for {{model}}": "{{model}} 的文档输入",
     "Documentation Link": "文档链接",
     "Documentation or external knowledge base.": "文档或外部知识库。",
     "does not exist or might have been removed.": "不存在或可能已被移除。",
