@@ -57,6 +57,7 @@ type RetryParam struct {
 	IsStream                       bool
 	Retry                          *int
 	ExcludedChannelIDs             map[int]struct{}
+	FallbackChannelIDs             map[int]struct{} // Safe only after all unused routes are exhausted.
 	SelectHighestRemainingPriority bool
 	PreferredChannelID             int
 	ContextFallbackSourceID        int
@@ -262,6 +263,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		maps.Copy(selectionExcludedChannelIDs, usedChannelIds)
 	}
 
+	fallbackGroups := []string{param.TokenGroup}
 	if param.TokenGroup == "auto" {
 		userId := common.GetContextKeyInt(param.Ctx, constant.ContextKeyUserId)
 		autoGroups, autoErr := GetRequestAutoGroupsForUser(param.Ctx, userId, userGroup)
@@ -272,6 +274,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			return nil, selectGroup, errors.New("auto groups is not enabled")
 		}
 
+		fallbackGroups = autoGroups
 		// startGroupIndex: the group index to start searching from
 		// startGroupIndex: 开始搜索的分组索引
 		startGroupIndex := 0
@@ -300,7 +303,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				selectionRetry = 0
 			}
 			channel, err = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, selectionRetry, param.RequestPath, usedChannelIds, selectionExcludedChannelIDs, filters, candidateFilter)
-			if err != nil && candidateFilter != nil {
+			if err != nil && (candidateFilter != nil || len(param.FallbackChannelIDs) != 0) {
 				return nil, autoGroup, err
 			}
 			if channel == nil {
@@ -347,6 +350,33 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, selectionRetry, param.RequestPath, usedChannelIds, selectionExcludedChannelIDs, filters, candidateFilter)
 		if err != nil {
 			return nil, param.TokenGroup, err
+		}
+	}
+	if channel == nil && !contextFallback && len(param.FallbackChannelIDs) > 0 {
+		// A retry may revisit only an explicitly safe route, never a hard exclusion.
+		eligible := model.ChannelCandidateFilter(func(ch *model.Channel) bool {
+			if _, ok := param.FallbackChannelIDs[ch.Id]; !ok || ch.Status != common.ChannelStatusEnabled {
+				return false
+			}
+			if len(param.ExcludedChannelKeys(ch.Id)) > 0 && !ch.ChannelInfo.IsMultiKey {
+				return false
+			}
+			return candidateFilter == nil || candidateFilter(ch)
+		})
+		for i, group := range fallbackGroups {
+			channel, err = model.GetRandomSatisfiedChannel(group, param.ModelName, 0, param.RequestPath,
+				usedChannelIds, param.ExcludedChannelIDs, filters, eligible)
+			if err != nil {
+				return nil, group, err
+			}
+			if channel != nil {
+				selectGroup = group
+				if param.TokenGroup == "auto" {
+					common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, group)
+					common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
+				}
+				break
+			}
 		}
 	}
 	if channel == nil && sawTextOnly && param.imageCandidateModel != param.ModelName {

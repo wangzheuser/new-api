@@ -89,8 +89,9 @@ func TestCacheGetRandomSatisfiedChannelTriesRemainingHigherPriorityChannelsFirst
 	gin.SetMode(gin.TestMode)
 	db := setupChannelSelectAutoGroupsTest(t)
 	priorities := []int64{10, 10, 5, 0, -1}
+	var reusable *model.Channel
 	for i, priority := range priorities {
-		createProtocolSelectionChannel(t, db, fmt.Sprintf("channel-%d", i), priority, constant.EndpointTypeOpenAIResponse)
+		reusable = createProtocolSelectionChannel(t, db, fmt.Sprintf("channel-%d", i), priority, constant.EndpointTypeOpenAIResponse)
 	}
 	excluded := createProtocolSelectionChannel(t, db, "excluded", 100, constant.EndpointTypeOpenAIResponse)
 
@@ -140,6 +141,14 @@ func TestCacheGetRandomSatisfiedChannelTriesRemainingHigherPriorityChannelsFirst
 					selected, _, err := CacheGetRandomSatisfiedChannel(param)
 					require.NoError(t, err)
 					assert.Nil(t, selected)
+
+					// Only the channel explicitly marked safe can return; hard exclusions still win.
+					param.FallbackChannelIDs = map[int]struct{}{reusable.Id: {}, excluded.Id: {}}
+					selected, group, err := CacheGetRandomSatisfiedChannel(param)
+					require.NoError(t, err)
+					require.NotNil(t, selected)
+					assert.Equal(t, reusable.Id, selected.Id)
+					assert.Equal(t, "vip", group)
 				})
 			}
 		}

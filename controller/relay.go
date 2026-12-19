@@ -291,12 +291,16 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 	protocolReplayChecked, protocolReplayable := false, false
 	retryLimit := common.RetryTimes
 	service.RequestPolicy(c).AttemptLimit = retryLimit + 1
-	for ; retryParam.GetRetry() <= retryLimit; retryParam.IncreaseRetry() {
+	// Auto-group selection may reset the priority cursor, never the request budget.
+	for attempt := range retryLimit + 1 {
+		if attempt > 0 {
+			retryParam.IncreaseRetry()
+		}
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
 			newAPIError = types.NewError(requestErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			return
 		}
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = attempt
 		channel := testChannel
 		var channelErr *types.NewAPIError
 		reconnecting := reconnectChannel != nil
@@ -335,6 +339,7 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			break
 		}
 
+		delete(retryParam.FallbackChannelIDs, channel.Id)
 		observationKey := ""
 		protocolPolicy := channel.GetSetting().ProtocolPolicy
 		if !protocolReplayChecked && protocolPolicy != nil && protocolPolicy.RuntimeFallback {
@@ -468,7 +473,7 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			break
 		}
 
-		decision := decideHTTPRelayRetry(c, relayInfo, newAPIError, retryLimit-retryParam.GetRetry())
+		decision := decideHTTPRelayRetry(c, relayInfo, newAPIError, retryLimit-attempt)
 		localBillingError := types.IsLocalBillingError(newAPIError)
 		if localBillingError {
 			decision = service.PolicyDecision{Action: "stop", Reason: "local_billing_error", Source: "system"}
@@ -481,13 +486,19 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			relayInfo.ChannelRoutePlan.RouteMode != hosttypes.ChannelRouteModeLegacy
 		// Explicit endpoint negotiation keeps its opt-in fallback; ordinary buffered failures follow status policy.
 		allowFallback := decision.Action == "retry" || decision.Reason == "status_not_retryable" && (!relayInfo.BufferResponse || endpointMismatch)
+		canRevisit := false
 		if allowFallback && relayInfo.ChannelRoutePlan != nil {
 			portableRequest, _ := service.TextReplaySafety(c)
 			endReason, _ := relayInfo.StreamStatus.End()
 			upstreamStatus, _ := newAPIError.GetUpstreamStatusCode()
 			safe := relayInfo.TimeoutReplaySafe
 			timedOut := safe != nil || firstPayloadExpired || endReason == relaycommon.StreamEndReasonTimeout || service.IsUpstreamTimeoutStatus(upstreamStatus)
-			if !portableRequest {
+			canRevisit = portableRequest && relayInfo.BufferResponse && !relayInfo.IsContextFallbackActive()
+			if timedOut && !relayInfo.UpstreamRequestNotSent && (safe == nil || !*safe) {
+				// A staged response does not undo tool execution on the upstream.
+				allowFallback = false
+				decision = service.PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
+			} else if !portableRequest {
 				allowFallback = false
 				if (relayInfo.UpstreamRequestNotSent || relayInfo.BufferResponse) && decision.Action == "retry" {
 					reconnectChannel = channel
@@ -498,17 +509,19 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 				} else {
 					decision = service.PolicyDecision{Action: "stop", Reason: "provider_bound_state", Source: "routing"}
 				}
-			} else if !relayInfo.BufferResponse && timedOut && (safe == nil || !*safe) {
-				allowFallback = false
-				decision = service.PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
 			}
 		}
+		revisit := relayInfo.UpstreamRequestNotSent
 		if firstPayloadExpired {
 			if decision.Action == "retry" && reconnectChannel == nil {
-				if retryParam.ExcludedChannelIDs == nil {
-					retryParam.ExcludedChannelIDs = make(map[int]struct{})
+				if canRevisit && channel.ChannelInfo.IsMultiKey && relayInfo.ReceivedResponseCount == 0 {
+					revisit = true
+				} else if !revisit {
+					if retryParam.ExcludedChannelIDs == nil {
+						retryParam.ExcludedChannelIDs = make(map[int]struct{})
+					}
+					retryParam.ExcludedChannelIDs[channel.Id] = struct{}{}
 				}
-				retryParam.ExcludedChannelIDs[channel.Id] = struct{}{}
 				retryParam.SelectHighestRemainingPriority = true
 				retryParam.PreferredChannelID = 0
 				decision.Reason = "first_payload_timeout"
@@ -555,9 +568,11 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 					}
 					retryParam.ExcludedChannelIDs[channel.Id] = struct{}{}
 				}
-				if allowFallback {
+				if allowFallback && !channelScoped {
 					decision = service.PolicyDecision{Action: "retry", Reason: "multi_key_failover", Source: "channel"}
-					if !channelScoped {
+					if canRevisit {
+						revisit = true
+					} else {
 						retryParam.PreferredChannelID = channel.Id
 					}
 				}
@@ -567,6 +582,15 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 					common.GetContextKeyString(c, constant.ContextKeyChannelHealthModel))
 				processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), newAPIError, relayInfo, relayFormat == types.RelayFormatOpenAIRealtime)
 			}
+		}
+		if canRevisit && revisit && decision.Action == "retry" && !endpointMismatch {
+			if channel.ChannelInfo.IsMultiKey && (firstPayloadExpired || relayInfo.UpstreamRequestNotSent) {
+				retryParam.ExcludeChannelKey(channel.Id, common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+			}
+			if retryParam.FallbackChannelIDs == nil {
+				retryParam.FallbackChannelIDs = make(map[int]struct{})
+			}
+			retryParam.FallbackChannelIDs[channel.Id] = struct{}{}
 		}
 		if protocolRetryChannel != nil {
 			delete(retryParam.ExcludedChannelIDs, channel.Id)
@@ -1109,9 +1133,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 
 	constraints := service.GetChannelConstraints(c)
 	imageRouting := constraints.ImageInputModel != ""
-	if !imageRouting {
-		service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
-	}
+	_, revisiting := retryParam.FallbackChannelIDs[channel.Id]
 	newAPIError := middleware.SetupContextForSelectedChannelWithKeyExclusions(c, channel, modelName, retryParam.ExcludedChannelKeys(channel.Id))
 	if newAPIError != nil {
 		if newAPIError.GetErrorCode() != types.ErrorCodeChannelNoAvailableKey && !service.ChannelKeyConcurrencyBusy(c) {
@@ -1121,7 +1143,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		if service.ChannelKeyConcurrencyBusy(c) && info.IsContextFallbackActive() && info.ContextFallback.RouteMode == dto.ContextFallbackModeSame {
 			return nil, newAPIError
 		}
-		if !pinned && (service.ChannelKeyConcurrencyBusy(c) || preferredChannelID > 0 || imageRouting && !service.ShouldSkipRetryAfterChannelAffinityFailure(c)) {
+		if !pinned && (service.ChannelKeyConcurrencyBusy(c) || revisiting || preferredChannelID > 0 || imageRouting && !service.ShouldSkipRetryAfterChannelAffinityFailure(c)) {
 			if retryParam.ExcludedChannelIDs == nil {
 				retryParam.ExcludedChannelIDs = make(map[int]struct{})
 			}
@@ -1133,9 +1155,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		}
 		return nil, newAPIError
 	}
-	if imageRouting {
-		service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
-	}
+	service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
 	return channel, nil
 }
 

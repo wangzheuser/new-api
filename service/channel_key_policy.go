@@ -36,7 +36,11 @@ func DecideMultiKeyFailure(channel *model.Channel, upstreamModel string, apiErr 
 		return d
 	}
 	status, real := apiErr.GetUpstreamFailureStatus()
-	if !real {
+	// A decoded Responses failure may carry an account rejection without an HTTP error.
+	accountLimited := strings.HasPrefix(strings.ToLower(strings.TrimSpace(apiErr.UpstreamMessage)), "concurrency limit exceeded for account")
+	if !real && accountLimited {
+		status = apiErr.StatusCode
+	} else if !real {
 		return d
 	}
 	d.StatusCode = status
@@ -55,11 +59,12 @@ func DecideMultiKeyFailure(channel *model.Channel, upstreamModel string, apiErr 
 		return d
 	}
 	quota := false
-	if isTemporaryAccessMessage(message) {
+	if accountLimited || strings.Contains(message, "concurrency limit exceeded for account") {
+		d.Model, d.Category, quota = upstreamModel, "account_concurrency", true
+	} else if isTemporaryAccessMessage(message) {
 		d.Action, d.Category, d.Source = MultiKeyFailureTemporary, "access_unavailable", d.Source+":provider"
 		return d
-	}
-	if status == http.StatusForbidden && strings.Contains(message, "your current subscription does not have access to kimi code") {
+	} else if status == http.StatusForbidden && strings.Contains(message, "your current subscription does not have access to kimi code") {
 		d.Model, d.Category, quota = upstreamModel, "access_unavailable", true
 	} else if match := dailyModelLimit.FindStringSubmatch(message); len(match) == 4 && upstreamModel != "" {
 		d.Scope, d.Model, d.Category = multiKeyScopeKey, upstreamModel, "daily_quota"

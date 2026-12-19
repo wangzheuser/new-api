@@ -72,18 +72,19 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "Responses SSE key quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "Responses last attempt SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "budget", wantKeys: []string{"KEY_A"}},
 			{name: "Responses provider cache SSE quota", responses: true, sseError: "rate_limit_error", message: "quota exceeded", stop: "provider_state", backup: true, wantKeys: []string{"KEY_A"}},
-			{name: "Responses hosted HTTP timeout", responses: true, status: 504, searchOptions: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses hosted HTTP timeout", responses: true, status: 504, searchOptions: true, backup: true, wantKeys: []string{"KEY_A"}},
 			{name: "Responses plain HTTP timeout", responses: true, status: 504, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses overridden hosted timeout", responses: true, status: 524, injectSearch: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses nonstream read recovery", responses: true, bodyTimeout: true, injectSearch: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses nonstream hosted transport timeout", responses: true, bodyTimeout: true, stop: "transport", injectSearch: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses overridden hosted timeout", responses: true, status: 524, injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses nonstream read recovery", responses: true, bodyTimeout: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses nonstream hosted read timeout", responses: true, bodyTimeout: true, injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses nonstream hosted transport timeout", responses: true, bodyTimeout: true, stop: "transport", injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
 			{name: "Responses nonstream plain transport timeout", responses: true, bodyTimeout: true, stop: "transport", recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Chat hosted first payload timeout", headerTimeout: true, searchOptions: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses hosted timeout after headers", responses: true, headerTimeout: true, flushHeaders: true, injectSearch: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Chat hosted first payload timeout", headerTimeout: true, searchOptions: true, backup: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses hosted timeout after headers", responses: true, headerTimeout: true, flushHeaders: true, injectSearch: true, backup: true, wantKeys: []string{"KEY_A"}},
 			{name: "Responses disabled web search after headers", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, recover: true, backup: true, responsesBody: disabledSearchBody, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "Responses disabled web search first server error", responses: true, normalized: true, sseError: "server_error", message: "busy", recover: true, backup: true, responsesBody: strings.Replace(disabledSearchBody, "web_search_preview", "web_search", 1), wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses disabled web search overridden upstream", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: disabledSearchBody, forceToolAuto: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
-			{name: "Responses disabled web search with MCP", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: `{"model":"MODEL_X","input":"hello","stream":true,"tool_choice":"none","tools":[{"type":"web_search_preview"},{"type":"mcp","server_label":"fixture","server_url":"https://example.invalid/mcp"}]}`, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "Responses disabled web search overridden upstream", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: disabledSearchBody, forceToolAuto: true, wantKeys: []string{"KEY_A"}},
+			{name: "Responses disabled web search with MCP", responses: true, normalized: true, headerTimeout: true, flushHeaders: true, backup: true, responsesBody: `{"model":"MODEL_X","input":"hello","stream":true,"tool_choice":"none","tools":[{"type":"web_search_preview"},{"type":"mcp","server_label":"fixture","server_url":"https://example.invalid/mcp"}]}`, wantKeys: []string{"KEY_A"}},
 			{name: "plain timeout after headers", headerTimeout: true, flushHeaders: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "pinned channel rotates keys", stop: "same_channel", status: 429, message: "quota exceeded", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
 			{name: "pinned channel cannot use backup", stop: "same_channel", status: 500, message: "upstream failed", backup: true, wantKeys: []string{"KEY_A"}},
@@ -97,7 +98,14 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 			{name: "first payload recovery", headerTimeout: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "first payload cached recovery", headerTimeout: true, cache: true, recover: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
 			{name: "first payload all timeout", headerTimeout: true, backup: true, wantKeys: []string{"KEY_A", "BACKUP_A", "BACKUP_B"}},
-			{name: "first payload no backup", headerTimeout: true, wantKeys: []string{"KEY_A"}},
+			{name: "first payload no backup", headerTimeout: true, wantKeys: []string{"KEY_A", "KEY_B", "KEY_C"}},
+			{name: "first payload alternate key", headerTimeout: true, recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
+			{name: "first payload cached alternate key", headerTimeout: true, flushHeaders: true, cache: true, recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
+			{name: "Responses account rejection then backup timeout", responses: true, normalized: true, sseError: "response.failed", message: "Concurrency limit exceeded for account, please retry later", backup: true, headerTimeout: true, recover: true, wantKeys: []string{"KEY_A", "BACKUP_A", "BACKUP_B"}},
+			{name: "Responses terminal account rejection", responses: true, normalized: true, sseError: "response.failed", message: "Concurrency limit exceeded for account, please retry later", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
+			{name: "Responses account concurrency rejection", responses: true, normalized: true, sseError: "rate_limit_error", message: "Concurrency limit exceeded for account, please retry later", recover: true, wantKeys: []string{"KEY_A", "KEY_B"}},
+			{name: "Responses quota prefers unused channel", responses: true, normalized: true, status: 429, message: "quota exceeded", backup: true, recover: true, wantKeys: []string{"KEY_A", "BACKUP_A"}},
+			{name: "dial alternate after exhaustion", dialFailure: true, wantKeys: []string{"KEY_A", "KEY_B", "KEY_C"}},
 			{name: "first payload budget", headerTimeout: true, backup: true, stop: "budget", wantKeys: []string{"KEY_A"}},
 			{name: "first payload pinned", headerTimeout: true, stop: "pin", wantKeys: []string{"KEY_A"}},
 			{name: "first payload strict", headerTimeout: true, stop: "session", wantKeys: []string{"KEY_A"}},
@@ -174,6 +182,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					common.SetRelayFirstPayloadTimeout(150 * time.Millisecond)
 					t.Cleanup(func() { common.SetRelayFirstPayloadTimeout(previous) })
 				}
+				backupTimeout := scenario.headerTimeout && scenario.sseError == "response.failed"
 				var mu sync.Mutex
 				var attempts []string
 				requestCtx, cancel := context.WithCancel(context.Background())
@@ -204,7 +213,11 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 						_, _ = io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"fixture-ok"}],"model":"MODEL_X","stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}`)
 						return
 					}
-					if scenario.headerTimeout && (key == "KEY_A" || !scenario.recover) {
+					timeoutKey := "KEY_A"
+					if backupTimeout {
+						timeoutKey = "BACKUP_A"
+					}
+					if scenario.headerTimeout && (key == timeoutKey || !scenario.recover) {
 						if key == "KEY_A" {
 							common.SetRelayFirstPayloadTimeout(time.Hour)
 						}
@@ -223,13 +236,17 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					failed := scenario.status != 0 || scenario.sseError != ""
 					if scenario.recover && !scenario.dialFailure {
 						failed = key == "KEY_A"
-						if scenario.backup {
+						if scenario.backup && !backupTimeout {
 							failed = key != "BACKUP_A"
 						}
 					}
 					if failed && scenario.sseError != "" {
 						w.Header().Set("Content-Type", "text/event-stream")
 						w.Header().Set("Retry-After", "600")
+						if scenario.sseError == "response.failed" {
+							_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":%q}}}\n\n", scenario.message)
+							return
+						}
 						if scenario.ssePrefix != "" {
 							_, _ = fmt.Fprintf(w, "data: %s\n\n", scenario.ssePrefix)
 						}
@@ -328,6 +345,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					ChannelInfo:   model.ChannelInfo{IsMultiKey: true, MultiKeySize: 4, MultiKeyMode: constant.MultiKeyModePolling},
 					OtherSettings: `{"multi_key_auto_disable_override":{"temporary_status_codes":"429,500-503","persistent_status_codes":"401","temporary_disable_minutes":1}}`,
 				}
+				if backupTimeout {
+					channel.Key, channel.ChannelInfo.MultiKeySize = "KEY_A", 1
+				}
 				if scenario.normalized {
 					channel.Type = constant.ChannelTypeOpenAI
 					channel.Setting = common.GetPointer(`{"protocol_policy":{"native":{"openai-response":{"mode":"normalized","stream":true,"non_stream":true}}}}`)
@@ -344,7 +364,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					backup := channel.Snapshot()
 					backup.Id, backup.Name, backup.Key = 0, "backup-fixture", "BACKUP_A\nBACKUP_B"
 					backup.ChannelInfo.MultiKeySize = 2
-					if scenario.headerTimeout {
+					if scenario.headerTimeout && !backupTimeout {
 						backup.Key = "BACKUP_A"
 						backup.ChannelInfo = model.ChannelInfo{}
 					}
@@ -354,7 +374,7 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					}
 					require.NoError(t, db.Create(backup).Error)
 					require.NoError(t, backup.AddAbilities(nil))
-					if scenario.name == "dial budget exhausted" || scenario.name == "first payload all timeout" || (scenario.headerTimeout && scenario.recover) {
+					if scenario.name == "dial budget exhausted" || scenario.name == "first payload all timeout" || (scenario.headerTimeout && scenario.recover && !backupTimeout) {
 						last := backup.Snapshot()
 						last.Id, last.Name, last.Key = 0, "last-fixture", "BACKUP_B"
 						last.Priority = common.GetPointer(int64(1))
@@ -366,6 +386,8 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				if scenario.cache {
 					common.MemoryCacheEnabled = true
 					model.InitChannelCache()
+					// Reload retains polling cursors for identical IDs and keys across fixtures.
+					model.CacheUpdateChannel(channel.Snapshot())
 				}
 				path := "/v1/messages"
 				if format == types.RelayFormatOpenAI {
@@ -442,8 +464,8 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 				if scenario.searchOptions || scenario.injectSearch {
 					events := service.RequestPolicy(requestContext).Events()
 					require.GreaterOrEqual(t, len(events), 3)
-					assert.Equal(t, "retry", events[2].Decision.Action, "buffered portable failures follow the configured status range")
-					assert.Equal(t, []string{"KEY_A", "BACKUP_A"}, got)
+					assert.Equal(t, "stop", events[2].Decision.Action, "buffering does not make a hosted tool safe to replay")
+					assert.Equal(t, "non_retryable_error", events[2].Decision.Reason)
 				}
 				if scenario.stop == "payload" {
 					require.NoError(t, requestCtx.Err())
@@ -523,6 +545,8 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 						} else if scenario.dialFailure {
 							assert.True(t, details.Admin.NotSent)
 							assert.Equal(t, "headers_only", details.Admin.Stream)
+						} else if scenario.sseError == "response.failed" {
+							assert.Equal(t, "upstream_event_seen", details.Admin.Stream)
 						} else if scenario.headerTimeout {
 							assert.Zero(t, details.Admin.HTTPStatus)
 							assert.Equal(t, "headers_only", details.Admin.Stream)
@@ -577,9 +601,9 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					assert.NotContains(t, body, "event: message_stop")
 					assert.NotContains(t, body, "[DONE]")
 				}
-				if scenario.status == http.StatusTooManyRequests || scenario.sseError == "rate_limit_error" {
+				if scenario.status == http.StatusTooManyRequests || scenario.sseError == "rate_limit_error" || scenario.sseError == "response.failed" {
 					assert.NotEmpty(t, service.LoadMultiKeyCooldowns(channel.Id, "KEY_A"), "key quota failures must isolate the affected credential")
-					if scenario.sseError != "" {
+					if scenario.sseError == "rate_limit_error" {
 						cooldowns := service.LoadMultiKeyCooldowns(channel.Id, "KEY_A")
 						require.Len(t, cooldowns, 1)
 						assert.Equal(t, http.StatusTooManyRequests, cooldowns[0].StatusCode)
@@ -588,12 +612,19 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 					ctx.Request = httptest.NewRequest(http.MethodPost, path, nil)
 					key, _, apiErr := service.SelectChannelKeyForRequest(ctx, channel, "MODEL_X", nil)
-					require.Nil(t, apiErr)
-					failedKeys := got
-					if scenario.recover {
-						failedKeys = got[:len(got)-1]
+					if backupTimeout {
+						require.NotNil(t, apiErr, "the primary has only one key and it is cooling")
+						assert.Equal(t, types.ErrorCodeChannelNoAvailableKey, apiErr.GetErrorCode())
+						assert.Empty(t, key)
+						assert.Equal(t, 3, service.RequestPolicy(requestContext).Attempts)
+					} else {
+						require.Nil(t, apiErr)
+						failedKeys := got
+						if scenario.recover {
+							failedKeys = got[:len(got)-1]
+						}
+						assert.NotContains(t, failedKeys, key, "a new request must skip cooling keys")
 					}
-					assert.NotContains(t, failedKeys, key, "a new request must skip cooling keys")
 					service.FinishChannelKeyProbe(ctx, false)
 					redisServer.FastForward(25 * time.Hour)
 					assert.Empty(t, service.LoadMultiKeyCooldowns(channel.Id, "KEY_A"))
