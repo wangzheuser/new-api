@@ -449,8 +449,10 @@ func TestLegacyClaudeMultiKeyHTTP(t *testing.T) {
 					require.NoError(t, requestCtx.Err())
 					assert.Contains(t, body, "first stream payload")
 					events := service.RequestPolicy(requestContext).Events()
-					require.NotEmpty(t, events)
-					assert.Equal(t, "first_payload_timeout", events[len(events)-1].Decision.Reason)
+					require.GreaterOrEqual(t, len(events), 2)
+					assert.Equal(t, "first_payload_timeout", events[len(events)-2].Decision.Reason)
+					assert.Equal(t, "no_available_channel", events[len(events)-1].Decision.Reason)
+					assert.Equal(t, "stop", events[len(events)-1].Decision.Action)
 				}
 				if scenario.ssePrefix != "" {
 					assert.Zero(t, strings.Count(body, "event: response.created"), "discarded lifecycle events must not reach the client")

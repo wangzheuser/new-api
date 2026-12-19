@@ -142,9 +142,13 @@ func TestHTTPRelayAttemptLogs(t *testing.T) {
 			}
 			assert.Equal(t, failures, failureEvents)
 			assert.Len(t, admin["use_channel"], tc.attempts)
-			if !tc.recover {
+			lastDecision := events[len(events)-1].(map[string]any)["decision"].(map[string]any)
+			if tc.recover {
+				assert.Equal(t, "request_completed", lastDecision["reason"])
+			} else {
+				assert.Equal(t, float64(tc.retries+1), admin["attempt_limit"])
 				assert.Contains(t, final.Content, "mapped final error")
-				assert.Equal(t, "attempt_budget_exhausted", events[len(events)-1].(map[string]any)["decision"].(map[string]any)["reason"])
+				assert.Equal(t, "attempt_budget_exhausted", lastDecision["reason"])
 			}
 		})
 	}

@@ -149,6 +149,7 @@ export interface LogOtherData {
     }
     upstream_status_code?: number
     stream_retry_state?: string
+    attempt_limit?: number
     request_policy?: {
       attempt?: number
       decision?: { action?: string; reason?: string; source?: string }

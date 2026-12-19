@@ -69,6 +69,9 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 	service.AppendRequestPath(c, relayInfo, other)
 	if !isIntermediate {
 		service.AppendFailedStreamStatus(relayInfo, other)
+		if limit := service.RequestPolicy(c).AttemptLimit; limit > 0 {
+			other.SetAdmin("attempt_limit", limit)
+		}
 	}
 	service.AppendRelayLogAdminInfo(c, relayInfo, other)
 	service.AppendResponseModelLogInfo(relayInfo, other)

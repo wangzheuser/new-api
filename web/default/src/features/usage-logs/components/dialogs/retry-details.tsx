@@ -31,6 +31,8 @@ import {
 } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { getRequestAttemptLogs } from '../../api'
 import type { UsageLog } from '../../data/schema'
@@ -67,11 +69,50 @@ function streamStateLabel(t: TFunction, state: string): string {
   }
 }
 
+function decisionLabel(t: TFunction, reason?: string): string {
+  switch (reason) {
+    case 'first_payload_timeout':
+      return t('First stream payload timed out')
+    case 'no_available_channel':
+      return t('No available channel')
+    case 'no_available_key':
+      return t('No available channel key')
+    case 'channel_selection_failed':
+      return t('Channel selection failed')
+    case 'attempt_budget_exhausted':
+      return t('Attempt limit reached')
+    case 'client_response_committed':
+      return t('Response already delivered')
+    case 'provider_bound_state':
+      return t('Request bound to original upstream')
+    case 'multi_key_failover':
+      return t('Switch channel key')
+    case 'retry_status_matched':
+      return t('Status matches retry rules')
+    case 'pinned_channel':
+      return t('Fixed channel constraint')
+    case 'strict_session':
+      return t('Session prevents switching channels')
+    case 'status_not_retryable':
+      return t('Status not eligible for retry')
+    case 'non_retryable_error':
+      return t('Error cannot be retried')
+    case 'request_failed':
+      return t('Request failed')
+    default:
+      return reason ?? ''
+  }
+}
+
 export function RetryAttemptList(props: {
   attempts: RequestAttempt[]
   incomplete: boolean
+  stopReason?: string
+  used?: number
+  limit?: number
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <div className='min-w-0 space-y-3'>
       {props.incomplete && (
@@ -128,7 +169,7 @@ export function RetryAttemptList(props: {
           {attempt.decision && (
             <p>
               {attempt.decision.action === 'retry' ? t('Retry') : t('Stop')} ·{' '}
-              {attempt.decision.reason}
+              {decisionLabel(t, attempt.decision.reason)}
             </p>
           )}
           <p className='[overflow-wrap:anywhere] whitespace-pre-wrap'>
@@ -136,6 +177,24 @@ export function RetryAttemptList(props: {
           </p>
         </div>
       ))}
+      {props.stopReason && (
+        <div className='space-y-1 text-xs [overflow-wrap:anywhere]'>
+          <p>
+            {t('Final stop reason')}: {decisionLabel(t, props.stopReason)}
+          </p>
+          {Number.isSafeInteger(props.limit) &&
+            props.used !== undefined &&
+            props.used > 0 &&
+            props.used <= (props.limit ?? 0) && (
+              <p>
+                {t('Attempts: {{used}} / {{limit}}', {
+                  used: formatNumber(props.used, locale),
+                  limit: formatNumber(props.limit, locale),
+                })}
+              </p>
+            )}
+        </div>
+      )}
     </div>
   )
 }

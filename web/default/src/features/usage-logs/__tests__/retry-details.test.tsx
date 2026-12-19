@@ -25,7 +25,10 @@ import { I18nextProvider } from 'react-i18next'
 
 import { RetryAttemptList } from '../components/dialogs/retry-details'
 import { usageLogSchema } from '../data/schema'
-import { canShowRetryDetails } from '../lib/request-attempts'
+import {
+  canShowRetryDetails,
+  normalizeRequestAttempts,
+} from '../lib/request-attempts'
 
 test('retry details require admin access and show why a single attempt stopped', () => {
   const log = usageLogSchema.parse({
@@ -94,9 +97,73 @@ test('attempt messages remain complete escaped text with an accessible copy acti
   assert.match(html, /Upstream HTTP status/)
   assert.match(html, /503/)
   assert.match(html, /Only headers or keepalives sent/)
-  assert.match(html, /pinned_channel/)
+  assert.match(html, /Fixed channel constraint/)
   assert.match(html, /&lt;img/)
   assert.doesNotMatch(html, /<img/)
   assert.match(html, /long error long error long error /)
   assert.match(html, /aria-label="Copy to clipboard"/)
+})
+
+test('a failed channel selection shows the final stop separately from retry intent', async () => {
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: {} })
+  const row = usageLogSchema.parse({
+    id: 1,
+    user_id: 1,
+    created_at: 1,
+    type: 5,
+    channel: 132,
+    content: 'timeout',
+    is_intermediate: true,
+    other: JSON.stringify({
+      admin_info: {
+        use_channel: [132],
+        request_policy: [
+          {
+            attempt: 1,
+            decision: { action: 'retry', reason: 'first_payload_timeout' },
+          },
+        ],
+      },
+    }),
+  })
+  const final = {
+    ...row,
+    is_intermediate: false,
+    other: JSON.stringify({
+      public_error: true,
+      admin_info: {
+        use_channel: [132],
+        attempt_limit: 5,
+        request_policy: [
+          {
+            attempt: 1,
+            decision: { action: 'stop', reason: 'no_available_channel' },
+          },
+        ],
+      },
+    }),
+  }
+  const details = normalizeRequestAttempts([row, final], row)
+  for (const language of [
+    'en',
+    'zhCN',
+    'zhTW',
+    'fr',
+    'ru',
+    'ja',
+    'vi',
+    'invalid_locale',
+  ]) {
+    await i18n.changeLanguage(language)
+    const html = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n}>
+        <RetryAttemptList {...details} />
+      </I18nextProvider>
+    )
+    assert.match(html, /First stream payload timed out/)
+    assert.match(html, /No available channel/)
+    assert.match(html, /1 \/ 5/)
+    assert.doesNotMatch(html, /Attempt 2/)
+  }
 })

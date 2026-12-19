@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -178,6 +179,43 @@ func TestDecideRelayRetryHonorsConfiguredTimeoutStatus(t *testing.T) {
 	assert.Equal(t, PolicyDecision{
 		Action: "retry", Reason: "retry_status_matched", Source: "global",
 	}, DecideRelayRetry(c, err, 1))
+}
+
+func TestStreamLogAndPolicyAgree(t *testing.T) {
+	for _, tc := range []struct {
+		name, terminal            string
+		required, failed, success bool
+	}{
+		{"protocol completion", "completed", true, false, true},
+		{"failure after completion", "completed", true, true, false},
+		{"incomplete", "incomplete", true, false, false},
+		{"missing terminal", "", true, false, false},
+		{"optional terminal", "", false, false, true},
+		{"Gemini native completion", "STOP", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			s := relaycommon.NewStreamStatus()
+			if tc.required {
+				s.RequireTerminal()
+			}
+			if tc.terminal == "STOP" {
+				s.MarkCompleted()
+			}
+			if tc.terminal != "" {
+				s.SetTerminal("response."+tc.terminal, tc.terminal)
+			}
+			if tc.failed {
+				s.MarkFailed("upstream_error", "", 502)
+			}
+			s.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+			MarkRequestPolicySuccess(c, s)
+			other := model.NewLogOther()
+			AppendStreamStatus(&relaycommon.RelayInfo{IsStream: true, StreamStatus: s}, other)
+			assert.Equal(t, tc.success, RequestPolicy(c).Successful)
+			assert.Equal(t, tc.success || tc.terminal == "incomplete", other.Snapshot()["stream_status"].(map[string]any)["status"] == "ok")
+		})
+	}
 }
 
 func TestRequestPolicyEventsReachLogAdminInfo(t *testing.T) {

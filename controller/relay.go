@@ -128,6 +128,7 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 				}
 				writeRelayErrorResponse(c, relayFormat, ws, relayInfo, newAPIError)
 				if relayStarted {
+					service.RecordRequestPolicyTermination(c, newAPIError)
 					recordRelayErrorLog(c, relayInfo, newAPIError, relayClientErrorLogContent(newAPIError, relayFormat), rawFinalError, false)
 				}
 			}
@@ -288,7 +289,9 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 	var reconnectChannel *model.Channel
 	protocolRetryKeyIndex := 0
 	protocolReplayChecked, protocolReplayable := false, false
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	retryLimit := common.RetryTimes
+	service.RequestPolicy(c).AttemptLimit = retryLimit + 1
+	for ; retryParam.GetRetry() <= retryLimit; retryParam.IncreaseRetry() {
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
 			newAPIError = types.NewError(requestErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			return
@@ -324,7 +327,11 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 		}
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
+			service.RecordRequestPolicyTermination(c, channelErr)
 			newAPIError = channelErr
+			if relayInfo.LastError != nil && channelErr.GetErrorCode() == types.ErrorCodeGetChannelFailed {
+				newAPIError = relayInfo.LastError
+			}
 			break
 		}
 
@@ -461,7 +468,7 @@ func executeRelayRequest(c *gin.Context, relayFormat types.RelayFormat, testChan
 			break
 		}
 
-		decision := decideHTTPRelayRetry(c, relayInfo, newAPIError, common.RetryTimes-retryParam.GetRetry())
+		decision := decideHTTPRelayRetry(c, relayInfo, newAPIError, retryLimit-retryParam.GetRetry())
 		localBillingError := types.IsLocalBillingError(newAPIError)
 		if localBillingError {
 			decision = service.PolicyDecision{Action: "stop", Reason: "local_billing_error", Source: "system"}
@@ -1079,6 +1086,9 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 				if service.ChannelKeyConcurrencyBusy(c) {
 					return nil, service.ChannelKeyConcurrencyBusyError(c)
 				}
+				service.RequestPolicy(c).AddEvent(service.PolicyEvent{
+					Decision: service.PolicyDecision{Action: "stop", Reason: "no_available_channel", Source: "routing"},
+				})
 				err := errors.New(i18n.T(c, i18n.MsgRelayRetryNoAvailableChannel, map[string]any{"Group": selectGroup, "Model": info.OriginModelName}))
 				if service.GetChannelConstraints(c).ImageInputModel != "" {
 					return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())

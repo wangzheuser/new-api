@@ -63,7 +63,13 @@ export function canShowRetryDetails(log: UsageLog, isAdmin: boolean): boolean {
 export function normalizeRequestAttempts(
   logs: UsageLog[],
   selected: UsageLog
-): { attempts: RequestAttempt[]; incomplete: boolean } {
+): {
+  attempts: RequestAttempt[]
+  incomplete: boolean
+  stopReason?: string
+  used?: number
+  limit?: number
+} {
   const known = new Map<
     number,
     RequestAttempt & { intermediate: boolean; createdAt: number }
@@ -155,6 +161,10 @@ export function normalizeRequestAttempts(
   }
 
   const terminalOther = getAttemptMetadata(terminal)
+  const admin = terminalOther.admin_info
+  const last = Array.isArray(admin?.request_policy)
+    ? admin.request_policy.at(-1)?.decision
+    : undefined
   const successful =
     terminal.type === 2 &&
     !terminalOther.violation_fee &&
@@ -178,5 +188,13 @@ export function normalizeRequestAttempts(
       ...unknown,
     ],
     incomplete,
+    stopReason:
+      !successful && last?.action === 'stop' && typeof last.reason === 'string'
+        ? last.reason
+        : undefined,
+    used: Array.isArray(admin?.use_channel)
+      ? admin.use_channel.length
+      : undefined,
+    limit: admin?.attempt_limit,
   }
 }

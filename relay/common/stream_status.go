@@ -755,14 +755,46 @@ func (s *StreamStatus) ErrorMessages() (int, []string) {
 	return s.ErrorCount, messages
 }
 
+// LogOutcome distinguishes an incomplete model result from a failed transport.
+// Native handlers may record only the terminal event or only the response outcome.
+func (s *StreamStatus) LogOutcome() ResponseOutcome {
+	if s == nil {
+		return ResponseOutcomeCompleted
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.normalEnd() || s.EndError != nil || s.ErrorCount != 0 || s.clientUnavailable ||
+		s.errorFrameWritten || s.responseBuffered && s.candidateErrorFrame {
+		return ResponseOutcomeFailed
+	}
+	for _, status := range []string{s.response, s.terminalStatus} {
+		switch status {
+		case ResponseOutcomeFailed, ResponseOutcomeCancelled, ResponseOutcomeRejected:
+			return ResponseOutcomeFailed
+		}
+	}
+	if s.response == ResponseOutcomeIncomplete || s.terminalStatus == ResponseOutcomeIncomplete {
+		return ResponseOutcomeIncomplete
+	}
+	if s.expectsTerminal && s.response != ResponseOutcomeCompleted && s.terminalStatus != ResponseOutcomeCompleted {
+		return ResponseOutcomeFailed
+	}
+	return ResponseOutcomeCompleted
+}
+
 func (s *StreamStatus) IsNormalEnd() bool {
 	if s == nil {
 		return true
 	}
-	reason, _ := s.End()
-	return reason == StreamEndReasonDone ||
-		reason == StreamEndReasonEOF ||
-		reason == StreamEndReasonHandlerStop
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.normalEnd()
+}
+
+func (s *StreamStatus) normalEnd() bool {
+	return s.EndReason == StreamEndReasonDone ||
+		s.EndReason == StreamEndReasonEOF ||
+		s.EndReason == StreamEndReasonHandlerStop
 }
 
 func (s *StreamStatus) Summary() string {

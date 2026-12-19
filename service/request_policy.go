@@ -41,6 +41,7 @@ type PolicyEvent struct {
 type RequestPolicyState struct {
 	FinalLogged       bool
 	StartedAt         time.Time
+	AttemptLimit      int
 	Attempts          int
 	SelectedGroup     string
 	SessionMode       string
@@ -132,7 +133,7 @@ func MarkRequestPolicySuccess(c *gin.Context, stream *relaycommon.StreamStatus) 
 		return
 	}
 	state.OutcomeRecorded = true
-	state.Successful = stream == nil || stream.IsNormalEnd() && !stream.HasErrors() && (stream.ResponseOutcome() == "" || stream.ResponseOutcome() == "completed")
+	state.Successful = stream.LogOutcome() == relaycommon.ResponseOutcomeCompleted
 	decision := PolicyDecision{Action: "success", Reason: "request_completed", Source: "upstream"}
 	if !state.Successful {
 		decision = PolicyDecision{Action: "stop", Reason: "stream_not_successful", Source: "system"}
@@ -177,6 +178,13 @@ func RecordRequestPolicyTermination(c *gin.Context, apiErr *types.NewAPIError) {
 	state.FinalLogged = true
 	events := state.Events()
 	if len(events) == 0 || events[len(events)-1].Decision.Action != "stop" {
-		state.AddEvent(PolicyEvent{ChannelID: c.GetInt("channel_id"), Status: apiErr.StatusCode, ErrorCode: string(apiErr.GetErrorCode()), Decision: PolicyDecision{Action: "stop", Reason: "request_failed", Source: "system"}, Health: "unchanged"})
+		decision := PolicyDecision{Action: "stop", Reason: "request_failed", Source: "system"}
+		switch apiErr.GetErrorCode() {
+		case types.ErrorCodeChannelNoAvailableKey, ErrorCodeChannelKeyConcurrencyBusy:
+			decision.Reason = "no_available_key"
+		case types.ErrorCodeGetChannelFailed:
+			decision.Reason = "channel_selection_failed"
+		}
+		state.AddEvent(PolicyEvent{ChannelID: c.GetInt("channel_id"), Status: apiErr.StatusCode, ErrorCode: string(apiErr.GetErrorCode()), Decision: decision, Health: "unchanged"})
 	}
 }

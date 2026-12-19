@@ -131,7 +131,12 @@ func AppendResponseModelLogInfo(relayInfo *relaycommon.RelayInfo, other *model.L
 
 func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelRatio, groupRatio, completionRatio float64,
 	cacheTokens int, cacheRatio float64, modelPrice float64, userGroupRatio float64) *model.LogOther {
-	MarkRequestPolicySuccess(ctx, relayInfo.StreamStatus)
+	// Buffered non-stream responses also allocate StreamStatus, but have no SSE terminal.
+	stream := relayInfo.StreamStatus
+	if !relayInfo.IsStream && relayInfo.BufferResponse && stream.ResponseOutcome() == "" && !stream.ClientUnavailable() && !stream.HasErrors() {
+		stream = nil
+	}
+	MarkRequestPolicySuccess(ctx, stream)
 	other := model.NewLogOther()
 	other.SetPublic("model_ratio", modelRatio)
 	other.SetPublic("group_ratio", groupRatio)
@@ -335,7 +340,7 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther,
 	terminalEvent, terminalStatus := ss.Terminal()
 	errorCount, errorMessages := ss.ErrorMessages()
 	status := "ok"
-	if failed || !ss.IsNormalEnd() || ss.HasErrors() || terminalStatus == "failed" {
+	if failed || ss.LogOutcome() == relaycommon.ResponseOutcomeFailed {
 		status = "error"
 	}
 	streamInfo := map[string]interface{}{
