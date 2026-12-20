@@ -19,6 +19,11 @@ sha256_file() {
   fi
 }
 
+sha256_matches() {
+  local file="$1" expected="$2"
+  [[ -f "$file" ]] && [[ "$(sha256_file "$file")" == "$expected" ]]
+}
+
 require_command() {
   command -v "$1" >/dev/null 2>&1 || {
     printf 'missing_command=%s\n' "$1" >&2
@@ -112,6 +117,7 @@ ZSTD_THREADS_REQUESTED="${ZSTD_THREADS:-2}"
 GO_BUILD_JOBS_REQUESTED="${GO_BUILD_JOBS:-2}"
 GO_TEST_PARALLEL_REQUESTED="${GO_TEST_PARALLEL:-2}"
 GO_MAX_PROCS_REQUESTED="${GO_MAX_PROCS:-4}"
+FRONTEND_PARALLEL_REQUESTED="${FRONTEND_PARALLEL:-2}"
 OUTPUT="${OUTPUT:-$HOME/.cache/new-api-deploy/releases/$SHORT_SHA}"
 ARTIFACTS="$OUTPUT/artifacts"
 MANIFEST="$OUTPUT/release.env"
@@ -120,8 +126,13 @@ if [[ "$FORCE" -eq 0 && -r "$MANIFEST" ]]; then
   # Reuse only a fully verified release for this exact commit.
   # shellcheck disable=SC1090
   source "$MANIFEST"
-  if [[ "${COMMIT_SHA:-}" == "$COMMIT" && -r "$OUTPUT/$IMAGE_ARCHIVE" ]] && \
-    [[ "$(sha256_file "$OUTPUT/$IMAGE_ARCHIVE")" == "${IMAGE_SHA256:-}" ]]; then
+  if [[ "${COMMIT_SHA:-}" == "$COMMIT" && \
+    "${IMAGE_ARCHIVE:-}" == artifacts/*.tar.zst && \
+    "${DEFAULT_CLEAN_DIST_ARCHIVE:-}" == artifacts/*.tar.zst && \
+    "${CLASSIC_CLEAN_DIST_ARCHIVE:-}" == artifacts/*.tar.zst ]] && \
+    sha256_matches "$OUTPUT/$IMAGE_ARCHIVE" "${IMAGE_SHA256:-}" && \
+    sha256_matches "$OUTPUT/$DEFAULT_CLEAN_DIST_ARCHIVE" "${DEFAULT_CLEAN_DIST_SHA256:-}" && \
+    sha256_matches "$OUTPUT/$CLASSIC_CLEAN_DIST_ARCHIVE" "${CLASSIC_CLEAN_DIST_SHA256:-}"; then
     printf 'prepare=already-complete release_dir=%s version=%s\n' "$OUTPUT" "$VERSION"
     exit 0
   fi
@@ -142,9 +153,13 @@ for setting in GO_BUILD_JOBS GO_TEST_PARALLEL GO_MAX_PROCS; do
     exit 2
   }
 done
+[[ "$FRONTEND_PARALLEL_REQUESTED" =~ ^[1-2]$ ]] || {
+  printf 'invalid_frontend_parallel=%s\n' "$FRONTEND_PARALLEL_REQUESTED" >&2
+  exit 2
+}
 export GOMAXPROCS="$GO_MAX_PROCS"
-printf 'resource_budget go_build_jobs=%s go_test_parallel=%s gomaxprocs=%s zstd_threads=%s\n' \
-  "$GO_BUILD_JOBS" "$GO_TEST_PARALLEL" "$GOMAXPROCS" "$ZSTD_THREADS"
+printf 'resource_budget frontend_parallel=%s go_build_jobs=%s go_test_parallel=%s gomaxprocs=%s zstd_threads=%s\n' \
+  "$FRONTEND_PARALLEL_REQUESTED" "$GO_BUILD_JOBS" "$GO_TEST_PARALLEL" "$GOMAXPROCS" "$ZSTD_THREADS"
 
 mkdir -p "$ARTIFACTS" "$OUTPUT/logs"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/new-api-release-${SHORT_SHA}.XXXXXX")"
@@ -196,8 +211,17 @@ build_classic() {
 start_epoch="$(date +%s)"
 default_status=0
 classic_status=0
-(build_default) >"$OUTPUT/logs/default-build.log" 2>&1 || default_status=$?
-(build_classic) >"$OUTPUT/logs/classic-build.log" 2>&1 || classic_status=$?
+if [[ "$FRONTEND_PARALLEL_REQUESTED" == 2 ]]; then
+  (build_default) >"$OUTPUT/logs/default-build.log" 2>&1 &
+  default_pid=$!
+  (build_classic) >"$OUTPUT/logs/classic-build.log" 2>&1 &
+  classic_pid=$!
+  wait "$default_pid" || default_status=$?
+  wait "$classic_pid" || classic_status=$?
+else
+  (build_default) >"$OUTPUT/logs/default-build.log" 2>&1 || default_status=$?
+  (build_classic) >"$OUTPUT/logs/classic-build.log" 2>&1 || classic_status=$?
+fi
 if [[ "$default_status" -ne 0 || "$classic_status" -ne 0 ]]; then
   printf 'frontend_build_failed default=%s classic=%s logs=%s\n' "$default_status" "$classic_status" "$OUTPUT/logs" >&2
   exit 1
@@ -296,6 +320,7 @@ BUILDER_NAME=$BUILDER_NAME
 GO_BUILD_JOBS=$GO_BUILD_JOBS
 GO_TEST_PARALLEL=$GO_TEST_PARALLEL
 GO_MAX_PROCS=$GO_MAX_PROCS
+FRONTEND_PARALLEL=$FRONTEND_PARALLEL_REQUESTED
 ZSTD_THREADS=$ZSTD_THREADS
 IMAGE_ARCHIVE=$IMAGE_ARCHIVE
 IMAGE_SHA256=$IMAGE_SHA256

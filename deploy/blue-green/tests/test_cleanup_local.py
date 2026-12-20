@@ -1,14 +1,21 @@
 import hashlib
 import os
 import pathlib
+from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 
+GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "cleanup-local.sh"
 COMMIT = "a" * 40
 IMAGE_ID = "sha256:" + "b" * 64
+
+
+def bash_path(path):
+    value = Path(path).resolve().as_posix()
+    return f"/{value[0].lower()}{value[2:]}" if len(value) > 1 and value[1] == ":" else value
 
 
 class LocalCleanupTests(unittest.TestCase):
@@ -53,11 +60,11 @@ class LocalCleanupTests(unittest.TestCase):
 
     def run_cleanup(self, mode="--execute", directory=None, fail_rm=False, offline=False):
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
-                   LOCAL_RELEASE_ROOT=str(self.releases), DOCKER_CALLS=str(self.calls),
+                   LOCAL_RELEASE_ROOT=bash_path(self.releases), DOCKER_CALLS=bash_path(self.calls),
                    EXPECTED_IMAGE_ID=IMAGE_ID, DOCKER_FAIL_RM="1" if fail_rm else "0",
                    DOCKER_OFFLINE="1" if offline else "0")
         return subprocess.run(
-            ["bash", str(SCRIPT), "--release-dir", str(directory or self.release), mode],
+            [GIT_BASH, bash_path(SCRIPT), "--release-dir", bash_path(directory or self.release), mode],
             env=env, text=True, capture_output=True,
         )
 

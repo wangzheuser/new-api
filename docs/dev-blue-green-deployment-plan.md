@@ -140,7 +140,7 @@ deploy/blue-green/build-local.sh prepare \
 
 脚本固定执行：
 
-1. 顺序执行 Default 类型检查和构建、Classic 测试和构建；任一失败仍运行另一套并保留独立日志，最后统一以非零状态终止；
+1. 默认并行执行 Default 类型检查和构建、Classic 测试和构建；任一失败仍保留另一套日志，最后统一以非零状态终止；设置 `FRONTEND_PARALLEL=1` 时回退为串行；
 2. 在合并旧资源前归档两套 target-clean-dist；
 3. 合并一代 source-production-clean-dist；
 4. 验证入口资源、精确版本和 chunk reload 标记；
@@ -162,10 +162,10 @@ deploy/blue-green/build-local.sh prepare \
 指向 SSD；生产 Linux 默认保留系统 `/tmp`，需要 SSD 临时盘时由调用环境显式设置。
 Go 模块下载缓存及其他项目共享的 Docker 缓存不做全局清理。
 
-默认资源预算为 `GO_BUILD_JOBS=2`、`GO_TEST_PARALLEL=2`、`GO_MAX_PROCS=4`、
-`ZSTD_THREADS=2`。构建日志记录最终预算，并写入 `release.env`；通过环境变量可按任务进程覆盖。
-设置 `ZSTD_THREADS=0` 可恢复 zstd 自动线程。Default 与 Classic 顺序执行；第一套失败后仍运行第二套，
-保留独立日志并以汇总非零状态阻断后续资源合并、编译和镜像组装。Go 编译缓存仍隔离于本次 WORK，
+默认资源预算为 `FRONTEND_PARALLEL=2`、`GO_BUILD_JOBS=2`、`GO_TEST_PARALLEL=2`、`GO_MAX_PROCS=4`、
+`ZSTD_THREADS=2`。Default 与 Classic 前端默认并行构建，各自保留独立日志；机器内存不足时设置 `FRONTEND_PARALLEL=1` 回退为串行。构建日志记录最终预算，并写入 `release.env`；通过环境变量可按任务进程覆盖。
+设置 `ZSTD_THREADS=0` 可恢复 zstd 自动线程。Default 或 Classic 任一失败仍保留另一套日志，并以汇总非零状态阻断后续资源合并、编译和镜像组装。
+Go 编译缓存仍隔离于本次 WORK，
 SSD 只改变临时目录所在介质，不改变缓存生命周期与 release identity。
 
 Docker 构建要求启用 BuildKit，使用其内置 Dockerfile 前端支持稳定的 `RUN --mount=type=cache`
@@ -539,7 +539,23 @@ deploy/blue-green/cleanup-local.sh --release-dir "$HOME/.cache/new-api-deploy/re
 归档、本地镜像标签及专用 Builder；保留小体积 manifest 和构建日志以便审计、失败重试。
 镜像被其他容器引用时不强制删除；清理失败独立记录并在解除引用后重试，不触发生产回滚。
 远端 `cleanup` 与本地清理互不替代；不执行 `docker system prune`、全局 Buildx prune、
-卷删除或共享 Go 模块缓存清理。下一次发布需要的 clean-dist 由远端已校验制品恢复。
+卷删除或共享 Go 模块缓存清理。下一次发布需要的 clean-dist 由远端已校验制品恢复。仓库工作区的过期临时目录使用受限清理器，默认只读预览：
+
+```bash
+deploy/blue-green/cleanup-workspace.sh --dry-run
+deploy/blue-green/cleanup-workspace.sh --min-age-hours 24 --execute
+```
+
+该清理器只处理 `.deploy-staging-*`、`.local-tests/build-temp/*`、`.local-tests/build-input/*`、
+`build-temp/*` 和 `build-input/*` 中超过保留时间的目录；不会删除 `artifacts/`、`release-*`、共享缓存、
+Docker 卷或用户文件。
+
+### 13.1 一次性授权与后台观察
+
+Agent 执行发布前应一次性收集本批次的切流、finalize 和清理授权，并把 release-id、提交 SHA、
+允许动作及失败处理写入发布记录。脚本仍必须在每个动作前复核门禁、生产身份和回滚条件；
+一次性授权只用于避免重复询问，不能跳过验证。观察使用后台任务和 `state/observation.*` 轮询，
+不得持有交互会话等待十分钟，也不得为了得到 `passed` 重复观察窗口。
 
 ## 14. 网关路由迁移与冷启动验收（2026-10-07）
 
