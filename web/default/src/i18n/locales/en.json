@@ -2905,7 +2905,7 @@
     "Limit candidate channels": "Limit candidate channels",
     "Limit period": "Limit period",
     "Limit Reached": "Limit Reached",
-    "Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.": "Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.",
+    "Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.": "Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.",
     "Limit which models can be used with this key": "Limit which models can be used with this key",
     "Limited": "Limited",
     "Limits are counted independently for each user and the group selected by the API key.": "Limits are counted independently for each user and the group selected by the API key.",

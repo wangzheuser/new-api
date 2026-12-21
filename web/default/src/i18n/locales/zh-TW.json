@@ -2905,7 +2905,7 @@
     "Limit candidate channels": "限定候選渠道",
     "Limit period": "限制周期",
     "Limit Reached": "已達上限",
-    "Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.": "限制此通道傳送至上游的歷史模型回覆數。0 表示關閉限制，較早的歷史將移出模型上下文。",
+    "Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.": "限制傳送至上游 Responses 介面的歷史紀錄。每則模型回覆、推理紀錄和工具呼叫各計 1 輪。超限時優先移除較早的工具步驟，可能遺失部分上下文。設為 0 關閉。",
     "Limit which models can be used with this key": "限制此金鑰可使用的模型",
     "Limited": "受限",
     "Limits are counted independently for each user and the group selected by the API key.": "速率限制按使用者和 API Key 所選分組分別計數。",

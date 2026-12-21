@@ -163,7 +163,7 @@ func TestHistoryTurnLimitRetainsOwnersAndBoundaryCounts(t *testing.T) {
 	assert.Equal(t, 3, audit.RemovedItems)
 
 	for _, tc := range []struct{ turns, wantAfter, wantRemoved int }{
-		{95, 95, 0}, {96, 95, 1}, {106, 95, 11}, {206, 95, 111},
+		{94, 94, 0}, {95, 95, 0}, {96, 95, 1}, {106, 95, 11}, {305, 95, 210},
 	} {
 		t.Run(fmt.Sprintf("turns=%d", tc.turns), func(t *testing.T) {
 			var input strings.Builder
@@ -184,18 +184,108 @@ func TestHistoryTurnLimitRetainsOwnersAndBoundaryCounts(t *testing.T) {
 	}
 }
 
+func TestHistoryTurnLimitPriorities(t *testing.T) {
+	const first = `{"role":"user","content":[{"type":"input_text","text":"no commits"}]},{"role":"assistant","content":"acknowledged"},`
+	const next = `{"role":"user","content":"continue"},`
+	const ordinary = `{"role":"assistant","content":"middle"},`
+	const step = `{"type":"reasoning","encrypted_content":"sealed"},{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a","output":"done"},`
+	const recent = `{"role":"assistant","content":"recent"},`
+	const end = `{"role":"user","content":"now"}`
+	const compact = `{"type":"context_compaction","encrypted_content":"opaque"},`
+	tail := strings.Repeat(recent, 24) + end
+	for _, tc := range []struct {
+		name, history, want  string
+		limit, before, after int
+	}{
+		{"keep-task", first + next + strings.Repeat(ordinary, 104) + end, first + next + strings.Repeat(ordinary, 94) + end, 95, 105, 95},
+		{"consecutive-inputs", next + next + step + tail, next + next + tail, 24, 26, 24},
+		{"tools-first", first + next + ordinary + step + tail, first + next + ordinary + tail, 27, 28, 26},
+		{"recent-before-task", first + next + tail, next + tail, 24, 25, 24},
+		{"recent-tool-boundary", first + next + ordinary + step + strings.Repeat(recent, 23) + end, first + next + step + strings.Repeat(recent, 23) + end, 26, 27, 26},
+		{"reset-anchor", first + compact + next + ordinary + tail, compact + next + ordinary + tail, 25, 26, 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"input":[` + tc.history + `]}`)
+			got, a := contexttruncate.TrimResponsesHistory(body, tc.limit)
+			require.Equal(t, "trimmed", a.Reason)
+			assert.Equal(t, tc.before, a.Before)
+			assert.Equal(t, tc.after, a.After)
+			assert.Equal(t, `{"input":[`+tc.want+`]}`, string(got))
+			again, b := contexttruncate.TrimResponsesHistory(got, tc.limit)
+			assert.Equal(t, got, again)
+			assert.Equal(t, "within_limit", b.Reason)
+			assert.Equal(t, tc.after, b.Before)
+		})
+	}
+}
+
+func TestHistoryTurnLimitToolSearch(t *testing.T) {
+	const prefix = `{ "type":"additional_tools","role":"developer","tools":[{"type":"function","name":"lookup"}] },{"type":"context_compaction","encrypted_content":"sealed"},`
+	const user = `{"role":"user","content":"start"},`
+	const reply = `{"role":"assistant","content":"ok"},`
+	const reason = `{"type":"reasoning","encrypted_content":"keep"},`
+	const clientCall = `{"type":"tool_search_call","execution":"client","call_id":"s","arguments":{}},`
+	const clientResult = `{"type":"tool_search_output","execution":"client","call_id":"s","status":"completed","tools":[]},`
+	const serverCall = `{"type":"tool_search_call","execution":"server","call_id":null,"status":"completed","arguments":{}},`
+	const serverResult = `{"type":"tool_search_output","execution":"server","call_id":null,"status":"completed","tools":[]},`
+	const end = `{"role":"user","content":"continue"}`
+	for _, tc := range []struct{ name, search string }{
+		{"client", clientCall + clientResult},
+		{"server", serverCall + serverResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixed := prefix + user + reason + tc.search
+			body := []byte(`{"input":[` + fixed + strings.Repeat(reply, 104) + end + `]}`)
+			got, a := contexttruncate.TrimResponsesHistory(body, 95)
+			require.Equal(t, "trimmed", a.Reason)
+			assert.Equal(t, 106, a.Before)
+			assert.Equal(t, 95, a.After)
+			assert.Equal(t, `{"input":[`+fixed+strings.Repeat(reply, 93)+end+`]}`, string(got))
+			got, a = contexttruncate.TrimResponsesHistory(body, 1)
+			assert.Equal(t, "limit_unreachable", a.Reason)
+			assert.Equal(t, body, got)
+		})
+	}
+	for _, tc := range []struct{ name, history string }{
+		{"late-tools", user + prefix},
+		{"wrong-role", strings.Replace(prefix, "developer", "user", 1)},
+		{"bad-compaction", `{"type":"context_compaction","encrypted_content":""},`},
+		{"unmatched", clientCall},
+		{"orphan", clientResult},
+		{"duplicate", clientCall + clientResult + clientResult},
+		{"mismatch", clientCall + strings.Replace(clientResult, `"s"`, `"x"`, 1)},
+		{"different-kind", clientCall + `{"type":"function_call_output","call_id":"s"},`},
+		{"incomplete", clientCall + strings.Replace(clientResult, "completed", "in_progress", 1)},
+		{"cross-compaction", clientCall + `{"type":"compaction","encrypted_content":"sealed"},` + clientResult},
+		{"server-pending", serverCall + strings.Replace(serverResult, "completed", "in_progress", 1)},
+		{"server-gap", serverCall + reply + serverResult},
+		{"server-missing", serverCall},
+		{"server-orphan", serverResult},
+		{"mixed", serverCall + clientResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"input":[` + tc.history + user + reply + reply + end + `]}`)
+			got, a := contexttruncate.TrimResponsesHistory(body, 1)
+			assert.Equal(t, body, got)
+			assert.NotEqual(t, "within_limit", a.Reason)
+			assert.Zero(t, a.RemovedItems)
+		})
+	}
+}
+
 func TestHistoryTurnLimitSkipsPreserveBytes(t *testing.T) {
 	for _, tc := range []struct{ name, body, reason, detail string }{
 		{"previous", `{"previous_response_id":"resp","input":[{"role":"user","content":"latest"},{"role":"assistant","content":"a"},{"role":"assistant","content":"b"}]}`, "incomplete_history", ""},
 		{"provider-state-over-unknown", `{"previous_response_id":"resp","input":[{"type":"PRIVATE_TYPE_FIXTURE"}]}`, "incomplete_history", ""},
 		{"conversation", `{"conversation":{"id":"conv"},"input":"latest"}`, "incomplete_history", ""},
 		{"item-reference", `{"input":[{"type":"item_reference","id":"item"}]}`, "incomplete_history", ""},
-		{"unknown", `{"input":[{"type":"PRIVATE_TYPE_FIXTURE"}]}`, "unsupported_input", "item_type"},
+		{"unknown", `{"input":[{"role":"assistant","content":"first"},{"type":"PRIVATE_TYPE_FIXTURE"},{"role":"assistant","content":"last"}]}`, "unsupported_input", "item_type"},
 		{"unknown-block", `{"input":[{"role":"user","content":[{"type":"future_block"}]}]}`, "unsupported_input", "message_shape"},
 		{"bad-reference", `{"input":[{"role":"user","content":"latest"},{"type":"function_call_output","call_id":"missing","output":"x"}]}`, "invalid_tool_reference", ""},
 		{"duplicate-call", `{"input":[{"role":"user","content":"latest"},{"type":"function_call","call_id":"a"},{"type":"function_call","call_id":"a"}]}`, "invalid_tool_reference", ""},
 		{"mismatched-kind", `{"input":[{"type":"function_call","call_id":"a"},{"type":"custom_tool_call_output","call_id":"a"}]}`, "invalid_tool_reference", ""},
 		{"empty-id", `{"input":[{"type":"function_call","call_id":""}]}`, "invalid_tool_reference", ""},
+		{"active-tool", `{"input":[{"role":"user","content":"continue"},{"type":"reasoning"},{"type":"function_call","call_id":"f"},{"type":"function_call_output","call_id":"f","output":"result"}]}`, "limit_unreachable", ""},
 		{"unreachable", `{"input":[{"type":"function_call","call_id":"a"},{"role":"user","content":"latest"},{"type":"function_call_output","call_id":"a","output":"done"},{"type":"reasoning","encrypted_content":"pinned pending"},{"type":"function_call","call_id":"pending"}]}`, "limit_unreachable", ""},
 		{"no-user", `{"input":[{"role":"assistant","content":"a"},{"role":"assistant","content":"b"}]}`, "missing_user_input", ""},
 		{"malformed", `{"input":[`, "unsupported_input", "body"},
@@ -208,6 +298,9 @@ func TestHistoryTurnLimitSkipsPreserveBytes(t *testing.T) {
 			assert.Equal(t, tc.body, string(got))
 			assert.Equal(t, tc.reason, audit.Reason)
 			assert.Equal(t, tc.detail, audit.SkipDetail)
+			if tc.reason == "unsupported_input" {
+				assert.True(t, audit.CountIncomplete)
+			}
 			encoded, err := common.Marshal(audit)
 			require.NoError(t, err)
 			assert.NotContains(t, string(encoded), "PRIVATE_TYPE_FIXTURE")
@@ -231,12 +324,13 @@ func TestHistoryTurnLimitFinalWireHTTP(t *testing.T) {
 				assert.Equal(t, "/v1/responses", r.URL.Path)
 				body, err := io.ReadAll(r.Body)
 				assert.NoError(t, err)
-				assert.Len(t, gjson.GetBytes(body, "input").Array(), 2)
+				assert.Len(t, gjson.GetBytes(body, "input").Array(), 3)
+				assert.Equal(t, "sealed", gjson.GetBytes(body, "input.0.encrypted_content").String())
 				assert.Contains(t, string(body), "latest")
 				assert.Contains(t, string(body), "final answer")
 				assert.NotContains(t, string(body), "discard answer")
 				assert.NotContains(t, string(body), "discard_hosted")
-				assert.Equal(t, "https://example.invalid/latest.mp4", gjson.GetBytes(body, "input.1.content.1.video_url.url").String())
+				assert.Equal(t, "https://example.invalid/latest.mp4", gjson.GetBytes(body, "input.2.content.1.video_url.url").String())
 				if stream {
 					w.Header().Set("Content-Type", "text/event-stream")
 					_, _ = io.WriteString(w, streams[1])
@@ -260,6 +354,7 @@ func TestHistoryTurnLimitFinalWireHTTP(t *testing.T) {
 			info.ChannelRoutePlan.UpstreamRelayMode = relayconstant.RelayModeResponses
 			info.ChannelRoutePlan.RequestNormalizer = relaynormalize.RequestNormalizerOpenAIResponsesCompatible
 			info.ParamOverride = map[string]any{"input": []any{
+				map[string]any{"type": "context_compaction", "encrypted_content": "sealed"},
 				map[string]any{"role": "assistant", "content": "discard answer"},
 				map[string]any{"role": "assistant", "content": ""},
 				map[string]any{"type": "web_search_call", "id": "discard_hosted", "status": "completed", "action": map[string]any{"type": "search", "query": "discard query"}},
@@ -272,7 +367,7 @@ func TestHistoryTurnLimitFinalWireHTTP(t *testing.T) {
 			gateCalled := false
 			info.ValidateInputPolicyBody = func(body []byte) error {
 				gateCalled = true
-				assert.Len(t, gjson.GetBytes(body, "input").Array(), 2)
+				assert.Len(t, gjson.GetBytes(body, "input").Array(), 3)
 				return nil
 			}
 			engine := gin.New()
@@ -311,7 +406,7 @@ func TestHistoryTurnLimitFinalWireHTTP(t *testing.T) {
 }
 
 func TestHistoryTurnLimitResponsesWSCreatePayload(t *testing.T) {
-	create, _, err := normalizeResponsesWSTestMessage([]byte(`{"type":"response.create","response":{"model":"gpt-5.1","input":[{"role":"user","content":"U_old"},{"role":"assistant","content":"A_old"},{"role":"assistant","content":"A_middle"},{"role":"user","content":"U_latest"}]}}`))
+	create, _, err := normalizeResponsesWSTestMessage([]byte(`{"type":"response.create","response":{"model":"gpt-5.1","input":[{"type":"additional_tools","role":"developer","tools":[]},{"role":"user","content":"U_old"},{"role":"assistant","content":"A_old"},{"role":"assistant","content":"A_middle"},{"role":"user","content":"U_latest"}]}}`))
 	require.NoError(t, err)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(create.Body)))
@@ -328,10 +423,11 @@ func TestHistoryTurnLimitResponsesWSCreatePayload(t *testing.T) {
 		Input []map[string]any `json:"input"`
 	}
 	require.NoError(t, common.Unmarshal(payload, &event))
-	require.Len(t, event.Input, 3)
-	assert.Equal(t, "U_old", event.Input[0]["content"])
-	assert.Equal(t, "A_middle", event.Input[1]["content"])
-	assert.Equal(t, "U_latest", event.Input[2]["content"])
+	require.Len(t, event.Input, 4)
+	assert.Equal(t, "additional_tools", event.Input[0]["type"])
+	assert.Equal(t, "U_old", event.Input[1]["content"])
+	assert.Equal(t, "A_middle", event.Input[2]["content"])
+	assert.Equal(t, "U_latest", event.Input[3]["content"])
 	require.NotNil(t, info.HistoryTurnLimit)
 	assert.Equal(t, relaycommon.HistoryTurnLimitAudit{Limit: 1, Before: 2, After: 1, RemovedItems: 1, Reason: "trimmed"}, *info.HistoryTurnLimit)
 	if info.ContextTruncation != nil {

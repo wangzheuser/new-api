@@ -5120,7 +5120,7 @@ export function ChannelMutateDrawer({
                                   </FormControl>
                                   <FormDescription>
                                     {t(
-                                      'Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.'
+                                      'Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.'
                                     )}
                                   </FormDescription>
                                   <FormMessage />

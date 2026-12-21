@@ -2905,7 +2905,7 @@
     "Limit candidate channels": "Limiter les canaux candidats",
     "Limit period": "Période de limite",
     "Limit Reached": "Limite atteinte",
-    "Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.": "Limite le nombre de réponses passées du modèle envoyées en amont pour ce canal. 0 désactive la limite. L’historique le plus ancien sort du contexte du modèle.",
+    "Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.": "Limite l’historique envoyé à l’API Responses. Chaque réponse, élément de raisonnement ou appel d’outil compte pour un tour. Les anciennes étapes d’utilisation des outils sont supprimées en priorité, ce qui peut entraîner une perte de contexte. Saisissez 0 pour désactiver la limite.",
     "Limit which models can be used with this key": "Limiter les modèles pouvant être utilisés avec cette clé",
     "Limited": "Limité",
     "Limits are counted independently for each user and the group selected by the API key.": "Les limites sont comptabilisées séparément pour chaque utilisateur et groupe sélectionné par la clé API.",

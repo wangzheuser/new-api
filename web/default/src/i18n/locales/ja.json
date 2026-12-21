@@ -2905,7 +2905,7 @@
     "Limit candidate channels": "候補チャネルを限定",
     "Limit period": "制限期間",
     "Limit Reached": "上限に達しました",
-    "Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.": "このチャネルで上流に送信する過去のモデル応答数を制限します。0 は制限を無効にします。古い履歴はモデルのコンテキストから除外されます。",
+    "Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.": "Responses API に送信する履歴を制限します。モデルの応答、推論項目、ツール呼び出しをそれぞれ 1 ターンと数えます。上限を超えると古いツール操作から優先的に削除するため、文脈の一部が失われる場合があります。0 で無効にします。",
     "Limit which models can be used with this key": "このキーで使用できるモデルを制限する",
     "Limited": "制限",
     "Limits are counted independently for each user and the group selected by the API key.": "レート制限は、ユーザーと API キーで選択したグループごとに個別に集計されます。",

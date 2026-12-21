@@ -2905,7 +2905,7 @@
     "Limit candidate channels": "Ограничить каналы-кандидаты",
     "Limit period": "Период ограничения",
     "Limit Reached": "Достигнут лимит",
-    "Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.": "Ограничивает число прошлых ответов модели, отправляемых провайдеру через этот канал. 0 отключает лимит. Самая старая история исключается из контекста модели.",
+    "Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.": "Ограничивает историю, отправляемую в API Responses. Каждый ответ, элемент рассуждения и вызов инструмента считается одним ходом. Сначала удаляются старые действия с инструментами, поэтому часть контекста может быть потеряна. Для отключения укажите 0.",
     "Limit which models can be used with this key": "Ограничить модели, которые могут быть использованы с этим ключом",
     "Limited": "Ограничено",
     "Limits are counted independently for each user and the group selected by the API key.": "Лимиты учитываются отдельно для каждого пользователя и группы, выбранной для API-ключа.",

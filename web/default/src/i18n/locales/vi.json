@@ -2905,7 +2905,7 @@
     "Limit candidate channels": "Giới hạn kênh ứng viên",
     "Limit period": "Thời hiệu",
     "Limit Reached": "Đã đạt giới hạn",
-    "Limit the number of historical model replies sent upstream for this channel. 0 disables the limit. Older history leaves the model context.": "Giới hạn số phản hồi trước đó của mô hình được gửi lên nhà cung cấp qua kênh này. 0 tắt giới hạn. Lịch sử cũ hơn sẽ rời khỏi ngữ cảnh mô hình.",
+    "Limit history sent to the Responses API. Replies, reasoning items, and tool calls each count as one. Older tool steps are removed first, so some context may be lost. Set to 0 to disable.": "Giới hạn lịch sử gửi đến API Responses. Mỗi phản hồi, mục suy luận và lần gọi công cụ được tính là một lượt. Các bước dùng công cụ cũ được ưu tiên xóa nên có thể mất một phần ngữ cảnh. Đặt 0 để tắt.",
     "Limit which models can be used with this key": "Giới hạn các mô hình có thể được sử dụng với khóa này",
     "Limited": "Giới hạn",
     "Limits are counted independently for each user and the group selected by the API key.": "Giới hạn được tính riêng cho từng người dùng và nhóm được chọn cho API key.",
