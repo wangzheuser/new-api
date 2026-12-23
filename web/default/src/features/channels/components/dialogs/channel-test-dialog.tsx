@@ -157,6 +157,9 @@ type TestResult = {
   completedAt?: number
   error?: string
   errorCode?: string
+  httpStatus?: number
+  upstreamStatus?: number
+  requestId?: string
   endpointType?: string
   effectiveEndpointType?: string
   isStream?: boolean
@@ -305,6 +308,14 @@ function getTestTableColumnClass(columnId: string) {
     default:
       return undefined
   }
+}
+
+export function ChannelTestName({ name }: { name: string }) {
+  return (
+    <span title={name} className='min-w-0 truncate leading-normal'>
+      {name}
+    </span>
+  )
 }
 
 export function ChannelTestDialog({
@@ -646,6 +657,9 @@ function ChannelTestDialogContent({
           completedAt: Date.now(),
           error: outcome.error,
           errorCode: outcome.errorCode,
+          httpStatus: outcome.httpStatus,
+          upstreamStatus: outcome.upstreamStatus,
+          requestId: outcome.requestId,
           endpointType: resultEndpointType,
           effectiveEndpointType: resultProtocol.effectiveEndpointType,
           isStream: resultProtocol.stream,
@@ -1149,7 +1163,7 @@ function ChannelTestDialogContent({
         title={
           <span className='inline-flex max-w-full min-w-0 items-center gap-1.5'>
             <span className='shrink-0'>{t('Test Channel Connection')}:</span>
-            <span className='min-w-0 truncate'>{currentRow.name}</span>
+            <ChannelTestName name={currentRow.name} />
           </span>
         }
         contentClassName='max-h-[90vh] overflow-hidden sm:max-w-5xl'
@@ -1546,7 +1560,13 @@ function TestResultCell({ result }: { result?: TestResult }) {
   return <FailureResultContent result={result} />
 }
 
-function FailureResultContent({ result }: { result: TestResult }) {
+function upstreamTestStatus(result: TestResult) {
+  if (!result.httpStatus) return ''
+  const http = `HTTP ${result.httpStatus}`
+  return result.upstreamStatus ? `${http} · SSE ${result.upstreamStatus}` : http
+}
+
+export function FailureResultContent({ result }: { result: TestResult }) {
   const { t } = useTranslation()
   const errorText = result.error?.trim()
   const isModelPriceError = result.errorCode === MODEL_PRICE_ERROR_CODE
@@ -1563,6 +1583,9 @@ function FailureResultContent({ result }: { result: TestResult }) {
   return (
     <div className='flex min-w-0 items-center gap-2 text-xs whitespace-normal'>
       <p className='text-muted-foreground line-clamp-2 min-w-0 flex-1 leading-snug wrap-break-word'>
+        {result.httpStatus && (
+          <span className='font-medium'>{upstreamTestStatus(result)} · </span>
+        )}
         {summary}
       </p>
       <div className='flex shrink-0 flex-wrap items-center justify-end gap-1.5'>
@@ -1710,6 +1733,10 @@ function TestDetailsSheet({
     ]
     if (result.error) {
       sections.push(`${t('Error')}:\n${result.error}`)
+    }
+    if (result.httpStatus) sections.push(upstreamTestStatus(result))
+    if (result.requestId) {
+      sections.push(`${t('Request ID')}: ${result.requestId}`)
     }
     if (result.errorCode) {
       sections.push(`${t('Error Code')}: ${result.errorCode}`)
@@ -1872,6 +1899,16 @@ function TestDetailsSheet({
                     <pre className='bg-destructive/5 text-destructive m-0 max-w-full rounded-md border p-3 text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
                       {failureDisplay.details}
                     </pre>
+                  )}
+                  {result.httpStatus && (
+                    <p className='text-muted-foreground text-xs'>
+                      {upstreamTestStatus(result)}
+                    </p>
+                  )}
+                  {result.requestId && (
+                    <p className='text-muted-foreground text-xs break-all'>
+                      {t('Request ID')}: {result.requestId}
+                    </p>
                   )}
                   {result.errorCode && (
                     <p className='text-muted-foreground text-xs break-all'>

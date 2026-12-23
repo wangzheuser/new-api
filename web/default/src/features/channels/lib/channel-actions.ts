@@ -347,6 +347,9 @@ export async function handleTestChannel(
         responseTime,
         error: errorMsg,
         errorCode: response.error_code,
+        httpStatus: response.http_status,
+        upstreamStatus: response.upstream_status,
+        requestId: response.request_id,
         details: response.data,
       }
     }

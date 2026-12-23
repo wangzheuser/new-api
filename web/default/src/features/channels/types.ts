@@ -260,6 +260,9 @@ export interface ChannelOpsResponse {
 }
 
 export interface ChannelTestResponse {
+  http_status?: number
+  upstream_status?: number
+  request_id?: string
   success: boolean
   message?: string
   message_key?: string
@@ -288,6 +291,9 @@ export interface ChannelTestResponseDetails {
 }
 
 export interface ChannelTestOutcome {
+  httpStatus?: number
+  upstreamStatus?: number
+  requestId?: string
   success: boolean
   responseTime?: number
   error?: string

@@ -334,6 +334,102 @@ func TestChannelConnectionPromptValidatesInput(t *testing.T) {
 	}
 }
 
+func TestChannelConnectionUpstreamDiagnostics(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			service.InitHttpClient()
+			user := &model.User{Id: 1, Username: "channel-diagnostic", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default"}
+			user.SetSetting(dto.UserSetting{AcceptUnsetRatioModel: true})
+			require.NoError(t, db.Create(user).Error)
+			require.NoError(t, db.AutoMigrate(&model.Log{}))
+			oldLog := constant.ErrorLogEnabled
+			constant.ErrorLogEnabled = true
+			t.Cleanup(func() { constant.ErrorLogEnabled = oldLog })
+			const message = "Access denied for demo@example.test at https://fixture.invalid/path"
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/embeddings" {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, message)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":{"message":"`+message+`","code":"provider_denied","type":"permission_error"}}`)
+			}))
+			defer upstream.Close()
+			channel := &model.Channel{
+				Id: 127, Type: constant.ChannelTypeOpenAI, Key: "fixture-a\nfixture-b", Name: "xingchi-gpt",
+				Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL, Models: "test-model", Group: "default",
+				ChannelInfo:   model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+				ParamOverride: common.GetPointer(common.GetJsonString(finalErrorOverrideForTest("public busy", 503, "model_unavailable"))),
+			}
+			require.NoError(t, db.Create(channel).Error)
+			for _, tc := range []struct {
+				name            string
+				role            int
+				targeted, plain bool
+			}{
+				{"admin stream", common.RoleAdminUser, false, false},
+				{"root selected key", common.RoleRootUser, true, false},
+				{"delegated operator", common.RoleCommonUser, false, false},
+				{"admin plain text", common.RoleAdminUser, false, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					router := gin.New()
+					router.Use(middleware.RequestId())
+					router.POST("/test/:id/connection", func(c *gin.Context) {
+						c.Set("id", user.Id)
+						c.Set("role", tc.role)
+						TestChannelConnectionPrompt(c)
+					})
+					params := gin.H{"model": "test-model", "user_prompt": "hi", "stream": !tc.plain, "endpoint_type": "openai"}
+					if tc.targeted {
+						params["key_index"] = 1
+						params["key_pool_version"] = channel.KeyPoolVersion()
+					}
+					if tc.plain {
+						params["endpoint_type"] = "embeddings"
+					}
+					rec := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodPost, "/test/127/connection", strings.NewReader(common.GetJsonString(params)))
+					req.Header.Set("Content-Type", "application/json")
+					router.ServeHTTP(rec, req)
+					require.Equal(t, http.StatusOK, rec.Code)
+					data := gjson.ParseBytes(rec.Body.Bytes())
+					assert.False(t, data.Get("success").Bool())
+					id := rec.Header().Get(common.RequestIdKey)
+					require.NotEmpty(t, id)
+					if !tc.plain {
+						var log model.Log
+						require.NoError(t, db.Where("request_id = ?", id).First(&log).Error)
+						assert.Contains(t, log.Content, "public busy")
+						assert.NotContains(t, log.Content, message)
+					}
+					if tc.role == common.RoleCommonUser {
+						assert.Contains(t, data.Get("message").String(), "public busy")
+						assert.NotContains(t, rec.Body.String(), message)
+						return
+					}
+					assert.Equal(t, id, data.Get("request_id").String())
+					assert.Equal(t, int64(403), data.Get("http_status").Int())
+					assert.Equal(t, message, data.Get("message").String())
+					if !tc.plain {
+						assert.Equal(t, "provider_denied", data.Get("error_code").String())
+					}
+					if tc.targeted {
+						assert.Equal(t, int64(1), data.Get("key_index").Int())
+						assert.Equal(t, "auth_failed", data.Get("classification").String())
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestChannelConnectionPromptDeadline verifies the management API returns a diagnostic and cancels the upstream.
 func TestChannelConnectionPromptDeadline(t *testing.T) {
 	db := setupModelListControllerTestDB(t)

@@ -46,6 +46,7 @@ type testResult struct {
 	localErr              error
 	newAPIError           *types.NewAPIError
 	upstreamError         *types.NewAPIError
+	upstreamBody          []byte
 	responseBody          []byte
 	responseBodyTruncated bool
 	upstreamStatus        int
@@ -261,6 +262,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, op
 	}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
+	requestID, _ := ctx.Value(common.RequestIdKey).(string)
+	if requestID == "" {
+		requestID = common.NewRequestId()
+	}
+	c.Set(common.RequestIdKey, requestID)
 	defer func() {
 		service.FinishChannelKeyProbe(c, returnedTest.localErr == nil && returnedTest.newAPIError == nil)
 	}()
@@ -736,14 +742,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, op
 		if httpResp.StatusCode != http.StatusOK {
 			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
 			common.SysError(fmt.Sprintf(
-				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
+				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d code=%s",
 				channel.Id,
 				channel.Name,
 				channel.Type,
 				testModel,
 				endpointType,
 				httpResp.StatusCode,
-				err,
+				err.GetErrorCode(),
 			))
 			return testResult{
 				context:        c,
@@ -1386,7 +1392,7 @@ func TestChannel(c *gin.Context) {
 	if c.Request != nil {
 		requestCtx = c.Request.Context()
 	}
-	result := testChannel(requestCtx, channel, testUserID, channelTestOptions{
+	result := testChannelConnection(c, requestCtx, channel, testUserID, channelTestOptions{
 		model: testModel, endpointType: endpointType, isStream: isStream, keyIndex: keyIndex,
 	})
 	respondChannelConnectionTest(c, channel, tik, result, channelTestResponseOptions{
@@ -1719,7 +1725,7 @@ func testChannelConnectionPrompt(c *gin.Context, timeout time.Duration) {
 	tik := time.Now()
 	ctx, cancel := context.WithTimeoutCause(c.Request.Context(), timeout, errChannelConnectionTestTimeout)
 	defer cancel()
-	result := testChannel(ctx, channel, testUserID, channelTestOptions{
+	result := testChannelConnection(c, ctx, channel, testUserID, channelTestOptions{
 		model:             request.Model,
 		endpointType:      request.EndpointType,
 		isStream:          request.Stream,
@@ -1799,8 +1805,70 @@ func respondChannelConnectionTimeout(c *gin.Context, channelID int, startedAt ti
 	})
 }
 
+// ChannelOperate may be delegated. Only interactive administrators see unmapped upstream diagnostics.
+func testChannelConnection(c *gin.Context, ctx context.Context, channel *model.Channel, userID int, options channelTestOptions) testResult {
+	if c.GetInt("role") < common.RoleAdminUser {
+		return testChannel(ctx, channel, userID, options)
+	}
+	var body []byte
+	ctx = context.WithValue(ctx, constant.ContextKeyChannelTestErrorBody, &body)
+	result := testChannel(ctx, channel, userID, options)
+	result.upstreamBody = body
+	if result.upstreamError == nil && result.upstreamStatus >= http.StatusBadRequest {
+		// Non-text tests return the provider error directly instead of running the text relay.
+		result.upstreamError, _ = result.localErr.(*types.NewAPIError)
+	}
+	return result
+}
+
+func (result testResult) upstreamDiagnostic() (string, string) {
+	upstream := result.upstreamError
+	body := result.upstreamBody
+	message := upstream.UpstreamMessage
+	if message == "" {
+		message = string(body)
+	}
+	if message == "" {
+		message = upstream.Error()
+	}
+	code := string(upstream.GetErrorCode())
+	if code == "" || code == "unknown_error" || code == string(types.ErrorCodeBadResponseStatusCode) {
+		for _, path := range []string{"error.code", "code", "error.type", "type"} {
+			if value := gjson.GetBytes(body, path); (value.Type == gjson.String || value.Type == gjson.Number) && value.String() != "" {
+				code = value.String()
+				break
+			}
+		}
+	}
+	return message, code
+}
+
 // respondChannelConnectionTest writes the shared success and failure response for connection tests.
 func respondChannelConnectionTest(c *gin.Context, channel *model.Channel, tik time.Time, result testResult, options channelTestResponseOptions) {
+	if result.upstreamError != nil && c.GetInt("role") >= common.RoleAdminUser {
+		message, code := result.upstreamDiagnostic()
+		resp := gin.H{
+			"success":     false,
+			"message":     message,
+			"error_code":  code,
+			"http_status": result.upstreamStatus,
+			"request_id":  result.context.GetString(common.RequestIdKey),
+			"time":        time.Since(tik).Seconds(),
+		}
+		if status, ok := result.upstreamError.GetUpstreamFailureStatus(); ok && status != result.upstreamStatus {
+			resp["upstream_status"] = status
+			result.upstreamStatus = status
+		}
+		if options.keyIndex != nil {
+			result.newAPIError = result.upstreamError
+			resp["classification"] = classifyMultiKeyTestResult(result)
+			resp["key_index"] = *options.keyIndex
+			resp["key_pool_version"] = channel.KeyPoolVersion()
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, resp)
+		return
+	}
 	if options.keyIndex != nil {
 		respondMultiKeyConnectionTest(c, tik, result, *options.keyIndex, channel.KeyPoolVersion())
 		return

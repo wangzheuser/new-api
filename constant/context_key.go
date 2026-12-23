@@ -25,6 +25,7 @@ const (
 	ContextKeyTokenAutoGroups        ContextKey = "token_auto_groups"
 
 	/* channel related keys */
+	ContextKeyChannelTestErrorBody     ContextKey = "channel_test_error_body"
 	ContextKeyChannelId                ContextKey = "channel_id"
 	ContextKeyChannelSnapshot          ContextKey = "channel_snapshot"
 	ContextKeyChannelHealthModel       ContextKey = "channel_health_model"
