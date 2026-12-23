@@ -36,20 +36,17 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ### Frontend (`web/src/i18n/`)
 - Library: `i18next` + `react-i18next` + `i18next-browser-languagedetector`
-- Languages: en (base), zh (fallback), zh-TW, fr, ru, ja, vi
-- Translation files: `web/src/i18n/locales/{lang}.json` — flat JSON, keys are English source strings
+- Languages: en (base and fallback for `web/src` and `web/default`), zh, zh-TW, fr, ru, ja, vi. `web/classic` uses `zh-CN` fallback; verify each frontend configuration.
+- Translation files: `web/src/i18n/locales/{lang}.json` and `web/default/src/i18n/locales/{lang}.json` — flat translation keys are English source strings. Check `web/classic` conventions separately.
 - Usage: `useTranslation()` hook, call `t('English key')` in components
-- CLI tools: `bun run i18n:sync` (from `web/`)
+- CLI tools: `bun run i18n:sync` from `web/default/` or `web/classic/` for that frontend; `web/` has no root script. Verify the applicable package scripts for other frontend paths.
 
 ## Rules
 
 ### Common Code Quality
 
-- New code should stay direct and readable. Prefer early returns, clear branches, and well-named local variables to deep nesting or layered control flow.
-- Minimize nested function definitions. Use them only when required by a callback API or when keeping the closure local is clearly simpler than adding another symbol.
-- Avoid adding package-level or module-level helper functions that have only one caller and do not express a stable business concept. Inline that logic at the call site instead.
-- A separate function is appropriate when it represents reusable behavior, a required interface/framework callback, an exported API, a test fixture, or complex business logic that deserves direct tests.
-- If a single-use helper is kept, its name must describe a durable domain concept rather than a mechanical step extracted only to shorten the caller.
+- Prefer readable, direct code: early returns, clear branches and meaningful local names over deep nesting or layered control flow.
+- Use nested functions only for callback APIs or when a local closure is clearly simpler. Avoid single-caller package/module helpers unless they represent a durable business concept, reusable behavior, a required interface/framework callback, an exported API, a test fixture, or complex logic deserving direct tests. Inline mechanical extractions; retained single-use helper names must describe a durable domain concept.
 
 ### Authentication Security (OWASP Mandatory)
 
@@ -61,21 +58,20 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ### Backend Rules
 
-**Modern Go conventions:** Apply these conventions to new or modified Go code, including tests and `relaykit/`, when they preserve behavior and improve readability. Use the Go version declared in the relevant module's `go.mod` as the compatibility baseline.
+**Modern Go conventions:** Apply to new or modified Go code, including tests and `relaykit/`, when they preserve behavior and improve readability. The relevant module's `go.mod` sets the compatibility baseline.
 
-- Use `any` instead of `interface{}`, including map values, slice elements, parameters, and return types.
-- For fixed-count loops, prefer `for i := range n`, or `for range n` when the index is unused. For slice indices, prefer `for i := range items`. Keep conventional loops when the bound changes during iteration or the loop needs a different start or step.
-- When split results are only traversed once without indexing or reuse, prefer `strings.SplitSeq` or `bytes.SplitSeq` over allocating a slice with `Split`.
-- Use `strings.Cut` when splitting at the first separator, and `strings.CutPrefix` / `strings.CutSuffix` when checking and removing a prefix or suffix. Avoid separate searches and manual slicing for the same operation.
-- Use `slices.Contains` / `slices.ContainsFunc` for membership checks and `slices.Sort` for natural ordering of ordered element types instead of equivalent hand-written loops or sort callbacks.
-- Use `maps.Copy` for shallow map copies and merges. Initialize the destination as needed, and preserve nil-versus-empty behavior and the order in which later values overwrite earlier ones. It does not replace a deep copy.
-- Use built-in `min` / `max` for simple bounds instead of equivalent conditional assignments. Preserve numeric semantics; these functions do not prevent overflow in their arguments or replace billing validation and safe quota conversion.
-- Use `strings.Builder` for repeated string concatenation in loops; retain direct concatenation for simple fixed expressions.
-- Use `reflect.TypeFor[T]()` when the type is known statically, and `reflect.Pointer` instead of `reflect.Ptr`. Keep `reflect.TypeOf` when the dynamic type of a value is required.
-- Prefer `sync.WaitGroup.Go` for the standard `Add(1)` / goroutine / deferred `Done()` pattern when its lifecycle and panic contract apply. Preserve existing recovery behavior; the function passed to `Go` must not panic.
-- Remove redundant loop-variable copies such as `tc := tc` when they exist only for pre-Go-1.22 closure capture. Retain copies needed for actual snapshot semantics or variables assigned outside the loop.
-- Remove ineffective `omitempty` tags on non-pointer struct fields only after confirming the active JSON encoder preserves the same output. Do not change field types or omission behavior as part of a style cleanup; optional relay scalar fields must still follow the pointer rules below.
-- Format modified Go files with `gofmt` and remove unused imports after these changes.
+- Use `any` instead of `interface{}`, including maps, slices and parameters/returns.
+- Prefer `for i := range n` / `for range n` for fixed counts, and `for i := range items` for slice indices. Retain conventional loops for changing bounds or different starts/steps.
+- Prefer `strings.SplitSeq` / `bytes.SplitSeq` for split results traversed once without indexing or reuse. Use `strings.Cut` at the first separator and `strings.CutPrefix` / `strings.CutSuffix` when checking and removing a prefix/suffix.
+- Prefer `slices.Contains` / `slices.ContainsFunc` for membership and `slices.Sort` for naturally ordered elements.
+- Use `maps.Copy` for shallow copies/merges, initializing the destination as needed and preserving nil-versus-empty and overwrite order; it is not a deep copy.
+- Use built-in `min` / `max` for simple bounds, preserving numeric semantics; they do not prevent overflow in arguments or replace billing validation and safe quota conversion.
+- Use `strings.Builder` for concatenation in loops; keep direct concatenation for simple fixed expressions.
+- Use `reflect.TypeFor[T]()` for statically known types and `reflect.Pointer`, retaining `reflect.TypeOf` for dynamic types.
+- Prefer `sync.WaitGroup.Go` for the standard `Add(1)` / goroutine / deferred `Done()` pattern when lifecycle and panic contract apply; preserve recovery and never pass a function that panics.
+- Remove loop-variable copies such as `tc := tc` only when used solely for pre-Go-1.22 closure capture; retain real snapshots and variables assigned outside the loop.
+- Remove ineffective `omitempty` on non-pointer fields only after confirming the active JSON encoder preserves output. Do not change field types or omission behavior for style; optional relay scalar fields must still follow the pointer rules below.
+- Format modified Go files with `gofmt` and remove unused imports.
 
 **relaykit and tokenkit module independence:** The `relaykit/` and `tokenkit/` Go modules MUST remain independently buildable.
 
@@ -115,10 +111,8 @@ Inside `relaykit/`, use `kitutil.*` from `relaykit/relayconvert/kitutil/json.go`
 
 **Relay and provider behavior:**
 
-- When implementing a new channel, confirm whether the provider supports `StreamOptions`; if supported, add the channel to `streamSupportedChannels`.
-- For request structs parsed from client JSON and re-marshaled to upstream providers, optional scalar fields MUST use pointer types with `omitempty` (for example, `*int`, `*uint`, `*float64`, `*bool`).
-- Preserve explicit zero values in upstream relay request DTOs: absent client JSON fields must become `nil` and be omitted, while explicit `0`, `0.0`, or `false` values must remain non-`nil` and be sent upstream.
-- Avoid non-pointer scalars with `omitempty` for optional request parameters, because zero values will be silently dropped during marshal.
+- For a new channel, confirm provider `StreamOptions` support and add supported channels to `streamSupportedChannels`.
+- Client request JSON structs re-marshaled upstream MUST use pointer types with `omitempty` for optional scalar fields (e.g. `*int`, `*uint`, `*float64`, `*bool`). Absent fields remain `nil` and are omitted; explicit `0`, `0.0` and `false` remain non-`nil` and are sent. Non-pointer optional scalars with `omitempty` silently drop zero values.
 
 **JavaScript task plugins (mandatory):**
 
@@ -137,19 +131,13 @@ Inside `relaykit/`, use `kitutil.*` from `relaykit/relayconvert/kitutil/json.go`
 
 Tasks that touch none of these (for example unrelated frontend work, authentication, database migrations, or protocol conversion that leaves usage untouched) do not need to read it.
 
-**Backend test quality:** Backend tests must protect real behavior, API contracts, billing/accounting invariants, data compatibility, or regression paths.
+**Backend test quality:** Tests must protect real behavior, API contracts, billing/accounting invariants, data compatibility, or regression paths.
 
-- **Do not scatter tests for a small change:** For a focused feature or fix, extend an existing suitable test file first. If a new test file is necessary, add at most one and consolidate the key regression cases there. MUST NOT create separate test files for the same small feature across `controller/`, `service/`, `setting/`, or other layers merely because its call chain crosses those layers. Do not repeat fixtures and assertions at each layer. Keep the cases compact and focused on observable behavior; the number of production files touched is not a reason to add more test files.
-- Do not add tests that only improve coverage numbers, prove that code happens to run, or lock in implementation details without a user-visible or cross-module contract.
-- Avoid fake fuzz/stress/smoke/performance tests built from random inputs, large loop counts, sleeps, timing comparisons, or log-only assertions.
-- Avoid duplicate tests that exercise the same branch with different names but no new invariant.
-- Avoid tests that force incorrect provider/protocol semantics into production code.
-- Avoid tests that assert private constants, select-field lists, helper internals, or file layout when observable behavior is already covered elsewhere.
-- Prefer deterministic table tests with explicit inputs and exact expected outputs.
-- When tests need database, request context, user group, settings, or cache state, initialize that state explicitly inside the test fixture.
-- New or substantially rewritten Go backend tests MUST use `github.com/stretchr/testify/require` for setup and fatal assertions, and `github.com/stretchr/testify/assert` for non-fatal value checks.
-- Avoid hand-written assertion helpers unless they encode a reusable project-specific invariant.
-- When cleaning tests, preserve meaningful regression coverage. If a deleted test covered a real contract indirectly, replace it with a smaller test that asserts that contract directly.
+- For a focused change, extend a suitable existing test file first; if necessary, add at most one new file and consolidate key cases. Do not scatter tests across `controller/`, `service/`, `setting/` or other layers solely because the call chain crosses them, or repeat fixtures and assertions. Focus on observable behavior.
+- Prefer deterministic table tests with explicit inputs and exact outputs. Explicitly initialize required database, request context, user group, settings and cache state in fixtures.
+- Do not add coverage-only or run-only tests, duplicate tests with no new invariant, or tests of implementation details without a user-visible or cross-module contract. Avoid asserting private constants, select-field lists, helper internals or file layout when observable behavior is already covered. Avoid random-input, large-loop, sleep/timing-comparison and log-only fake fuzz/stress/smoke/performance tests; do not force incorrect provider/protocol semantics.
+- New or substantially rewritten Go backend tests MUST use `github.com/stretchr/testify/require` for setup and fatal assertions and `github.com/stretchr/testify/assert` for non-fatal value checks. Avoid hand-written assertion helpers unless they encode a reusable project-specific invariant.
+- Preserve meaningful regression coverage when cleaning tests; replace indirect coverage of real contracts with smaller direct assertions.
 
 **Documentation files:**
 
@@ -158,7 +146,7 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
 
 ### Frontend Rules
 
-- **Reuse existing UI components first (mandatory):** Before implementing or changing frontend UI, read `web/AGENTS.md` and the project `shadcn-ui` skill, search `web/src/components/` and the relevant feature for existing components, and read matching implementations and call sites. Do not start from custom markup or registry installation without checking the repository first.
+- **Reuse existing UI components first (mandatory):** Before implementing or changing frontend UI, read `web/AGENTS.md` and the project `shadcn-ui` skill, search `web/src/components/` and the relevant feature for existing components; for `web/default/` changes, also search `web/default/src/components/` and the relevant default feature, and read matching implementations and call sites. Do not start from custom markup or registry installation without checking the repository first.
 - Prefer the project's shared business components over lower-level UI primitives when they cover the use case. Evaluate existing props, composition, and a compatible extension before introducing a replacement. Importing `Button` or `AlertDialog` does not satisfy this rule if the same behavior is already provided by a shared component such as `CopyButton` or `ConfirmDialog`.
 - New implementations of common UI behavior require a concrete capability gap: identify the existing candidates and explain why reuse, composition, or a compatible extension is unsuitable in the change summary or PR description. Different text, dimensions, colors, or feature location alone do not justify duplication. Feature components may compose shared components with business data and actions. Follow the reuse workflow and component entry points in `web/AGENTS.md`; generic library or registry guidance does not override this project-specific priority.
 - Use `bun` as the preferred package manager and script runner for the frontend (`web/`):
@@ -166,10 +154,11 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
   - `bun run dev` for development server
   - `bun run build` for production build
   - `bun run i18n:*` for i18n tooling
-- Frontend UI text must support i18n with `i18next`/`react-i18next`. Use flat JSON locale files in `web/src/i18n/locales/{lang}.json`, with English source strings as keys.
+- Frontend UI text must support i18n with `i18next`/`react-i18next`. Use flat JSON locale files in `web/src/i18n/locales/{lang}.json`, with English source strings as keys. For `web/default`, also update its corresponding locale files when applicable; verify the conventions for `web/classic`.
 - In React components, use `useTranslation()` and call `t('English key')` for user-facing text.
-- **Number formatting and Intl locales (mandatory):** Reuse `@/lib/format` for ordinary number/compact-number display and `@/lib/currency` for monetary values; preserve each formatter's precision and unit semantics. Interface language codes such as `zhCN` / `zhTW` are NOT valid Intl locales. Any interface language passed to `Intl.*`, `toLocaleString` / `toLocaleDateString` / `toLocaleTimeString`, or a locale-aware formatting helper MUST first pass through `toIntlLocale` from `@/i18n/languages`. Do not duplicate language mappings or pass raw language codes through aliases. Follow `web/AGENTS.md` for the lint rule and regression requirements.
+- **Number formatting and Intl locales (mandatory):** Reuse `@/lib/format` for ordinary number/compact-number display and `@/lib/currency` for monetary values; preserve each formatter's precision and unit semantics. Interface language codes such as `zhCN` / `zhTW` are NOT valid Intl locales. Any interface language passed to `Intl.*`, `toLocaleString` / `toLocaleDateString` / `toLocaleTimeString`, or a locale-aware formatting helper MUST first pass through `toIntlLocale` from `@/i18n/languages`. Do not duplicate language mappings or pass raw language codes through aliases. Follow `web/AGENTS.md` and the applicable frontend-specific rules for lint and regression requirements.
 - Follow `web/AGENTS.md` for detailed frontend conventions, including TypeScript, component structure, styling, accessibility, testing, and build checks.
+- Before planning, implementing or reviewing changes under `web/default/`, read `web/default/AGENTS.md` in full regardless of the current working directory; default-specific error handling and lint configuration differ from `web/src`.
 
 ### Project Governance
 
