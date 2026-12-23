@@ -756,6 +756,21 @@ describe('agent header presets', () => {
     )
     assert.equal(cleared.header_override, '{"X-Custom":"kept"}')
   })
+
+  test('a version warning does not block saving or rewrite either header', () => {
+    const headers = { 'user-agent': 'custom/1.2.3', Version: '1.2.4' }
+    const preset = { client: 'codex', headers }
+    const channel = createChannel({ agent_header_preset: preset })
+    const values = channelFormSchema.parse(
+      transformChannelToFormDefaults(channel)
+    )
+    const payload = transformFormDataToUpdatePayload(values, channel.id)
+    assert.deepEqual(
+      JSON.parse(payload.setting || '{}').agent_header_preset,
+      preset
+    )
+  })
+
   test('selected presets reject missing identity and invalid JSON drafts', () => {
     for (const defaults of ['{}', '{', '{"User-Agent":5}']) {
       const result = channelFormSchema.safeParse({

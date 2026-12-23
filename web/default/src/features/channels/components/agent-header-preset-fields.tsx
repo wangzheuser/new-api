@@ -36,7 +36,10 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 
-import { AGENT_HEADER_DEFAULTS } from '../lib/agent-header-presets'
+import {
+  AGENT_HEADER_DEFAULTS,
+  getAgentHeaderVersion,
+} from '../lib/agent-header-presets'
 import type { ChannelFormValues } from '../lib/channel-form'
 
 export function AgentHeaderPresetFields(props: { disabled: boolean }) {
@@ -103,21 +106,40 @@ export function AgentHeaderPresetFields(props: { disabled: boolean }) {
         <FormField
           control={form.control}
           name='agent_header_defaults'
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('Default client headers')}</FormLabel>
-              <FormControl>
-                <Textarea
-                  {...field}
-                  value={field.value || ''}
-                  disabled={props.disabled}
-                  rows={6}
-                  className='font-mono text-sm'
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
+          render={({ field }) => {
+            const info = getAgentHeaderVersion(preset, field.value)
+            return (
+              <FormItem>
+                <FormLabel>{t('Default client headers')}</FormLabel>
+                <FormControl>
+                  <Textarea
+                    {...field}
+                    value={field.value || ''}
+                    disabled={props.disabled}
+                    rows={6}
+                    className='font-mono text-sm'
+                  />
+                </FormControl>
+                <FormDescription
+                  role='status'
+                  className='wrap-anywhere empty:sr-only'
+                >
+                  {info &&
+                    t('User-Agent version: {{version}}', {
+                      version: info.version,
+                    })}
+                  {info?.matches && <> · {t('Versions match')}</>}
+                  {info?.matches === false && (
+                    <strong className='text-foreground'>
+                      {' · '}
+                      {t('The version header does not match User-Agent.')}
+                    </strong>
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )
+          }}
         />
       )}
     </div>
